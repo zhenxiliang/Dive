@@ -1,63 +1,95 @@
 import AppKit
 import AVFoundation
+import Combine
 import ScreenCaptureKit
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor final class SettingsModel: ObservableObject {
+/// One place for a model as the settings show it: what was typed, what is saved, and how the last attempt went.
+@MainActor final class ModelForm: ObservableObject {
+    let id: String
+    @Published var base: String
+    @Published var name: String
     @Published var key = ""
-    @Published var note = ""
+    @Published var note: String
+    @Published var offers: [String]
+    @Published var saved: Bool
     @Published var checking = false
-    @Published var saved = KeyStore.present()
-    // A model of the person's own: a URL, an API key and the model to ask for.
-    @Published var brain = Prefs.brain { didSet { Models.use(brain); otherNote = Models.other?.report ?? "" } }
-    @Published var otherSaved = KeyStore.present(Models.otherID)
-    @Published var otherBase = Prefs.other?.base ?? ""
-    @Published var otherName = Prefs.other?.name ?? ""
-    @Published var otherKey = ""
-    @Published var otherNote = Prefs.other?.report ?? ""
-    @Published var offers = Prefs.other?.offers ?? []
-    @Published var inPrice = Prefs.other?.inPrice.map { "\($0)" } ?? "" { didSet { price() } }
-    @Published var outPrice = Prefs.other?.outPrice.map { "\($0)" } ?? "" { didSet { price() } }
-    private func price() { guard var p = Models.other else { return }; p.inPrice = Double(inPrice); p.outPrice = Double(outPrice); Models.other = p }
+    @Published var inPrice: String { didSet { price() } }
+    @Published var outPrice: String { didSet { price() } }
+    init(_ id: String) {
+        self.id = id
+        let p = Models.slot(id), blank = id == Models.mainID && p?.base.isEmpty != false
+        base = blank ? Profile.deepseek.base : p?.base ?? ""
+        name = blank ? Profile.deepseek.model : p?.genuine == true ? p!.model : p?.name ?? ""
+        note = p?.report ?? ""; offers = p?.offers ?? []; saved = KeyStore.present(id)
+        inPrice = p?.inPrice.map { "\($0)" } ?? ""; outPrice = p?.outPrice.map { "\($0)" } ?? ""
+    }
+    private var now: Profile? { Models.slot(id) }
+    var title: String { now?.genuine == true ? now!.name : now?.name ?? "" }
+    var genuine: Bool { now?.genuine == true }
     /// A model running on this Mac needs no key.
-    var atHome: Bool { Models.address(otherBase).map { Profile(id: "", name: "", base: $0, model: "").local } ?? false }
-    var ok: Bool { brain == Models.otherID ? (otherSaved || atHome) && !otherBase.isEmpty && !otherName.isEmpty : saved }
+    var home: Bool { Models.address(base).map { Profile(id: "", name: "", base: $0, model: "").local } ?? false }
+    /// What is saved can be used, whatever is being typed.
+    var ready: Bool { now.map { !$0.model.isEmpty && ($0.local || saved) } ?? false }
+    var changed: Bool {
+        let b = base.trimmingCharacters(in: .whitespaces), n = name.trimmingCharacters(in: .whitespaces)
+        guard let p = now, !p.base.isEmpty else { return false }
+        return (Models.address(b) ?? b) != p.base || n != p.name && n != p.model
+    }
+    func refresh() { let s = KeyStore.present(id); if s != saved { saved = s } }
+    private func price() { guard var p = now, !p.base.isEmpty else { return }; p.inPrice = Double(inPrice); p.outPrice = Double(outPrice); Models.put(p) }
+
     /// Saves what was typed, finds the service's own name for the model, then tries it on two made-up pictures. Nothing from the screen is sent.
     func setUp(_ chosen: String? = nil) {
-        if let chosen { otherName = chosen }
-        guard let a = Models.address(otherBase) else { otherNote = "URL 不对，要以 https:// 开头"; return }
-        let name = otherName.trimmingCharacters(in: .whitespaces), k = otherKey.trimmingCharacters(in: .whitespacesAndNewlines), old = Models.other
-        guard k.isEmpty || k.count >= 8 && k.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value < 127 }) else { otherNote = "API Key 格式不对"; return }
-        // A key belongs to the address it was given for and never follows to another one.
-        // One left without its address may not go to any other.
-        let moved = old.map { URL(string: $0.base)?.host() != URL(string: a)?.host() } ?? KeyStore.present(Models.otherID)
-        otherBase = a; otherKey = ""; checking = true; otherNote = "正在连接…"
-        var p = old?.base == a && old?.name == name ? old! : Profile(id: Models.otherID, name: name, base: a, model: name)
+        if let chosen { name = chosen }
+        guard let a = Models.address(base) else { note = "URL 不对，要以 https:// 开头"; return }
+        let want = name.trimmingCharacters(in: .whitespaces), k = key.trimmingCharacters(in: .whitespacesAndNewlines), old = now, id = self.id
+        guard k.isEmpty || k.count >= 8 && k.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value < 127 }) else { note = "API Key 格式不对"; return }
+        let moved = Models.moved(old, to: a), had = KeyStore.present(id)
+        base = a; key = ""; checking = true; note = "正在连接…"
+        var p = old.flatMap { $0.base == a && ($0.name == want || $0.model == want) ? $0 : nil } ?? Profile(id: id, name: want, base: a, model: want)
+        if p.genuine { p = .deepseek }
         p.inPrice = Double(inPrice); p.outPrice = Double(outPrice)
         Task {
-            defer { checking = false; otherSaved = KeyStore.present(Models.otherID) }
-            if moved { Models.other = nil }
-            if !k.isEmpty { guard await Task.detached(operation: { KeyStore.save(k, for: Models.otherID) }).value else { Models.other = old; otherNote = KeyStore.trouble; return } }
+            defer { checking = false; saved = KeyStore.present(id) }
+            // From here until the key is settled there is no address it could be sent to.
+            if moved { Models.put(.vacant(id)) }
+            @MainActor func back() { if let old { Models.put(old) }; note = KeyStore.trouble.isEmpty ? "没能存进钥匙串" : KeyStore.trouble }
+            if !k.isEmpty { guard await Task.detached(operation: { KeyStore.save(k, for: id) }).value else { back(); return } }
             // If the old key could not be removed, the new address is not used either: the key would go along to it. The old one is put back.
-            else if moved, KeyStore.present(Models.otherID) { guard await Task.detached(operation: { KeyStore.clear(Models.otherID) }).value else { Models.other = old; otherNote = KeyStore.trouble; return } }
-            // Only now: with the old key still in place, a request could have carried it to the new address.
-            Models.other = p
-            guard k.isEmpty == false || !moved && KeyStore.present(Models.otherID) || p.local else { otherNote = "换了 URL，要重新填 API Key"; return }
+            else if moved, had { guard await Task.detached(operation: { KeyStore.clear(id) }).value else { back(); return } }
+            Models.put(p)
+            guard !k.isEmpty || !moved && had || p.local else { note = had ? "换了 URL，要重新填 API Key" : "还没有填 API Key"; return }
+            let t = nowMs()
             do {
                 offers = try await Brain.shared.list(p)
-                p.offers = offers; Models.other = p
+                p.offers = offers; Models.put(p)
                 if !offers.isEmpty {
-                    guard let m = Models.match(name, offers) else { otherNote = name.isEmpty ? "连上了，有 \(offers.count) 个模型，选一个" : "这里没有「\(name)」，从 \(offers.count) 个模型里选一个"; return }
-                    p.model = m; Models.other = p
-                } else if name.isEmpty { otherNote = "连上了，但它没给模型名单，请写上模型名"; return }
-            } catch { otherNote = error.localizedDescription; return }
-            otherNote = "正在试它看图准不准…"
-            otherNote = await Models.check(p).report
+                    guard let m = Models.match(want, offers) else { note = want.isEmpty ? "连上了，有 \(offers.count) 个模型，选一个" : "这里没有「\(want)」，从 \(offers.count) 个模型里选一个"; return }
+                    p.model = m; if p.genuine { p.name = Profile.deepseek.name; name = m }; Models.put(p)
+                } else if want.isEmpty { note = "连上了，但它没给模型名单，请写上模型名"; return }
+            } catch { note = error.localizedDescription; return }
+            // This one needs no trial: it is what Dive was built and tested with.
+            if p.genuine { note = "已连接，\(Int(nowMs() - t)) 毫秒"; return }
+            note = "正在试它看图准不准…"
+            note = await Models.check(p).report
         }
     }
-    func forgetOther() { Task { let ok = await Task.detached { KeyStore.clear(Models.otherID) }.value; otherSaved = KeyStore.present(Models.otherID); otherNote = ok ? "密钥已删除" : KeyStore.trouble } }
+    func forget() { Task { let id = self.id, ok = await Task.detached { KeyStore.clear(id) }.value; saved = KeyStore.present(id); note = ok ? "密钥已删除" : KeyStore.trouble } }
+    /// Back to DeepSeek as it came. A key given to another service does not come along.
+    func restore() { base = Profile.deepseek.base; name = Profile.deepseek.model; key = ""; inPrice = ""; outPrice = ""; setUp() }
+}
+
+@MainActor final class SettingsModel: ObservableObject {
+    /// Two places for a model. Each is a URL, an API key and the model to ask for.
+    let main = ModelForm(Models.mainID), other = ModelForm(Models.otherID)
+    @Published var brain = Prefs.brain { didSet { Models.use(brain) } }
+    var form: ModelForm { brain == Models.otherID ? other : main }
+    var ok: Bool { form.ready }
+    private var links: Set<AnyCancellable> = []
+    init() { for f in [main, other] { f.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &links) } }
     @Published var ax = AXIsProcessTrusted()
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
@@ -78,6 +110,10 @@ import UniformTypeIdentifiers
     struct Row: Identifiable { let id: String, name: String, icon: NSImage }
     /// Every app on this Mac, the ones switched off first. The order is settled when the page opens, so nothing jumps under the pointer.
     @Published var rows: [Row] = []
+    /// Where messages go out without asking.
+    @Published var direct = Prefs.direct { didSet { if direct != oldValue { Prefs.direct = direct } } }
+    @Published var chats: [String] = []
+    func findChats() async { chats = await Task.detached { var seen = Set<String>(); return Apps.installed().map(\.name).filter { Safety.isChat($0) && seen.insert($0).inserted }.sorted() }.value }
     @Published var hidden = Set(Prefs.hidden) { didSet { Prefs.hidden = hidden.sorted() } }
     func list() async {
         let found = await Task.detached { () -> [(String, String, String)] in
@@ -112,29 +148,11 @@ import UniformTypeIdentifiers
         ax = AXIsProcessTrusted(); screen = CGPreflightScreenCaptureAccess()
         mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         EarStore.shared.refresh()
-        saved = KeyStore.present(); otherSaved = KeyStore.present(Models.otherID)
+        main.refresh(); other.refresh()
+        let s = Prefs.direct; if s != direct { direct = s }
         let l = Hotwords.learned; if l != learned { learned = l }
         let h = Habits.all; if h != habits { habits = h }
     }
-    func save() {
-        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard k.count >= 8, k.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value < 127 }) else { note = "密钥格式不对"; return }
-        key = ""; note = "正在保存…"; checking = true
-        Task {
-            let ok = await Task.detached { KeyStore.save(k, for: "deepseek") }.value
-            saved = KeyStore.present(); checking = false
-            if ok { test() } else { note = KeyStore.trouble }
-        }
-    }
-    func test() {
-        checking = true; note = "正在连接…"
-        Task {
-            let t = nowMs()
-            do { try await Brain.shared.warm(.deepseek); note = "已连接，\(Int(nowMs() - t)) 毫秒" } catch { note = error.localizedDescription }
-            checking = false
-        }
-    }
-    func forget() { Task { let ok = await Task.detached { KeyStore.clear("deepseek") }.value; refresh(); note = ok ? "已删除" : KeyStore.trouble } }
     func pane(_ s: String) { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(s)")!) }
     func askAX() { AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
     /// Only a real capture attempt puts the app into the system's list.
@@ -188,7 +206,7 @@ struct SettingsView: View {
             }
             .padding(10).frame(width: 164).background(.quaternary.opacity(0.35))
             Divider()
-            Form { content }.formStyle(.grouped).scrollContentBackground(.hidden).task(id: page) { if page == .apps { await m.list() } }
+            Form { content }.formStyle(.grouped).scrollContentBackground(.hidden).task(id: page) { if page == .apps { await m.list() }; if page == .privacy { await m.findChats() } }
         }
         .frame(width: 680, height: tall)
         .onReceive(clock) { _ in m.refresh() }
@@ -231,11 +249,11 @@ struct SettingsView: View {
             }
             Section("模型") {
                 Picker("", selection: $m.brain) {
-                    Text(Profile.deepseek.name).tag("deepseek")
-                    Text(m.otherName.isEmpty ? "自己的模型" : m.otherName).lineLimit(1).tag(Models.otherID)
+                    Text(m.main.title.isEmpty ? "模型一" : m.main.title).lineLimit(1).tag(Models.mainID)
+                    Text(m.other.title.isEmpty ? "自己的模型" : m.other.title).lineLimit(1).tag(Models.otherID)
                 }
                 .pickerStyle(.segmented).labelsHidden().controlSize(.large)
-                if m.brain == Models.otherID { other } else { deepseek }
+                ModelRows(f: m.form)
             }
             Section("系统权限") {
                 row("辅助功能", "点击、输入和读取控件", m.ax, m.askAX)
@@ -327,9 +345,23 @@ struct SettingsView: View {
                 }
             }
         case .privacy:
+            Section("不用问我，直接做") {
+                Text("开了以后，只在你自己说了要做的时候才直接做；它自己想做的，还是会问。付款和转账它从来不做，都留给你自己点。").fixedSize(horizontal: false, vertical: true)
+                ForEach(Safety.Kind.allCases, id: \.self) { k in
+                    Toggle(isOn: Binding(get: { m.direct.contains(k.key) }, set: { m.direct = $0 ? m.direct + [k.key] : m.direct.filter { $0 != k.key } })) {
+                        Text(k.title)
+                        Text(k.still).foregroundStyle(.secondary)
+                    }
+                    if k == .send, !m.direct.contains("*") {
+                        ForEach(m.chats + m.direct.filter { !m.chats.contains($0) && !$0.hasPrefix("#") }, id: \.self) { a in
+                            Toggle(isOn: Binding(get: { m.direct.contains(a) }, set: { m.direct = $0 ? m.direct + [a] : m.direct.filter { $0 != a } })) { Text("只在 \(a) 里直接发").padding(.leading, 14) }
+                        }
+                    }
+                }
+            }
             Section("什么会发给 \(Models.name)") {
                 Text("只有你下了指令，才会发目标窗口的截图和文字，还有开着的窗口和标签页的名字。做完就不再发，屏幕捕捉也会停掉。").fixedSize(horizontal: false, vertical: true)
-                Text("分不清一句话是不是对它说的，只发那一句文字去判断；旁边一直在聊天时连这个也不发。").fixedSize(horizontal: false, vertical: true)
+                Text("每句话都要判断是不是在叫它做事：只发最近几句的文字，不带画面。一直有人说话时，合在一起问，每 8 秒最多一次。录一段你的声音后，认得出是别人说的就不发。").fixedSize(horizontal: false, vertical: true)
                 Text("声音不上传，识别在这台 Mac 上完成。密码框出现时不发截图。").fixedSize(horizontal: false, vertical: true)
             }
             Section("哪些应用它能看") {
@@ -345,45 +377,7 @@ struct SettingsView: View {
                 Text(Meter.unpriced > 0 ? "其中 \(Meter.unpriced) 次用的模型没填价格，没算进金额。" : "金额按模型返回的用量估算，以它的账单为准。").foregroundStyle(.secondary)
             }
             // DeepSeek's prices are known. Any other model's are for the person to say.
-            if !m.otherName.isEmpty {
-                Section(m.otherName) {
-                    LabeledContent("每百万字元多少元") {
-                        HStack { TextField("", text: $m.inPrice, prompt: Text("输入")); TextField("", text: $m.outPrice, prompt: Text("输出")) }.labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).frame(width: 220)
-                    }
-                    if m.inPrice.isEmpty || m.outPrice.isEmpty { Text("没填价格就算不出它的花费，上面的花费上限对它也不起作用。").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-                }
-            }
-        }
-    }
-    @ViewBuilder private var deepseek: some View {
-        HStack {
-            SecureField("", text: $m.key, prompt: Text(m.saved ? "密钥已保存，填新的可以替换" : "在这里粘贴 API Key")).labelsHidden().textFieldStyle(.roundedBorder).onSubmit(m.save)
-            Button("保存", action: m.save).disabled(m.key.isEmpty || m.checking)
-        }
-        HStack {
-            Text(m.note.isEmpty ? (m.saved ? "密钥已存在本机钥匙串" : "密钥只存在本机钥匙串") : m.note).foregroundStyle(.secondary)
-            Spacer()
-            if m.saved {
-                Button("测试连接", action: m.test).disabled(m.checking)
-                Button("删除密钥", action: m.forget).disabled(m.checking)
-            }
-        }
-    }
-    @ViewBuilder private var other: some View {
-        LabeledContent("URL") { TextField("", text: $m.otherBase, prompt: Text("https://…")).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).frame(width: 340) }
-        LabeledContent("API Key") { SecureField("", text: $m.otherKey, prompt: Text(m.otherSaved ? "已保存，填新的可以替换" : m.atHome ? "本机的模型可以不填" : "在这里粘贴")).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).frame(width: 340).onSubmit { m.setUp() } }
-        LabeledContent("模型") {
-            HStack {
-                TextField("", text: $m.otherName, prompt: Text(m.offers.isEmpty ? "不知道就先空着" : "选一个，或直接写")).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).onSubmit { m.setUp() }
-                if !m.offers.isEmpty { Menu("选择") { ForEach(m.offers, id: \.self) { x in Button(x) { m.setUp(x) } } }.fixedSize() }
-            }
-            .frame(width: 340)
-        }
-        HStack {
-            Text(m.otherNote.isEmpty ? "API Key 只存在本机钥匙串" : m.otherNote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button("保存并试一下") { m.setUp() }.disabled(m.checking || m.otherBase.isEmpty || m.otherKey.isEmpty && !m.otherSaved && !m.atHome)
-            if m.otherSaved { Button("删除", action: m.forgetOther).disabled(m.checking) }
+            ForEach([m.main, m.other].filter { !$0.genuine && !$0.title.isEmpty }, id: \.id) { PriceRows(f: $0) }
         }
     }
     private func row(_ t: String, _ d: String, _ ok: Bool, _ ask: @escaping () -> Void) -> some View {
@@ -391,6 +385,41 @@ struct SettingsView: View {
             VStack(alignment: .leading) { Text(t); Text(d).font(.caption).foregroundStyle(.secondary) }
             Spacer()
             if ok { Label("已允许", systemImage: "checkmark.circle.fill").foregroundStyle(.green) } else { Button("去允许", action: ask) }
+        }
+    }
+}
+
+/// URL, API key and model: the same three for DeepSeek as for any other service.
+private struct ModelRows: View {
+    @ObservedObject var f: ModelForm
+    var body: some View {
+        LabeledContent("URL") { TextField("", text: $f.base, prompt: Text("https://…")).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).frame(width: 340) }
+        LabeledContent("API Key") { SecureField("", text: $f.key, prompt: Text(f.saved ? "已保存，填新的可以替换" : f.home ? "本机的模型可以不填" : "在这里粘贴")).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).frame(width: 340).onSubmit { f.setUp() } }
+        LabeledContent("模型") {
+            HStack {
+                TextField("", text: $f.name, prompt: Text(f.offers.isEmpty ? "不知道就先空着" : "选一个，或直接写")).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).onSubmit { f.setUp() }
+                if !f.offers.isEmpty { Menu("选择") { ForEach(f.offers, id: \.self) { x in Button(x) { f.setUp(x) } } }.fixedSize() }
+            }
+            .frame(width: 340)
+        }
+        HStack {
+            Text(f.changed && !f.checking ? "改动还没保存" : f.note.isEmpty ? "API Key 只存在本机钥匙串" : f.note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            if f.id == Models.mainID, !f.genuine || f.changed { Button("恢复 DeepSeek", action: f.restore).disabled(f.checking) }
+            Button("保存并试一下") { f.setUp() }.disabled(f.checking || f.base.isEmpty || f.key.isEmpty && !f.saved && !f.home)
+            if f.saved { Button("删除密钥", action: f.forget).disabled(f.checking) }
+        }
+        if !f.genuine, !f.title.isEmpty { Text("Dive 只用 DeepSeek-V4.1 Flash 测试过，其他模型的速度和质量没法保证。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    }
+}
+private struct PriceRows: View {
+    @ObservedObject var f: ModelForm
+    var body: some View {
+        Section(f.title) {
+            LabeledContent("每百万字元多少元") {
+                HStack { TextField("", text: $f.inPrice, prompt: Text("输入")); TextField("", text: $f.outPrice, prompt: Text("输出")) }.labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.leading).frame(width: 220)
+            }
+            if f.inPrice.isEmpty || f.outPrice.isEmpty { Text("没填价格就算不出它的花费，上面的花费上限对它也不起作用。").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }

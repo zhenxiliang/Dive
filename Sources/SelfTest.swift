@@ -83,10 +83,10 @@ enum SelfTest {
             t(!w.lets(.command) && !w.lets(.weigh) && w.held == 2, "没有指令就不发")
             w.heard(); t(w.lets(.weigh) && !w.lets(.command), "刚说完话只能问是不是对它说的")
             w.command(true); t(w.lets(.command) && w.lets(.weigh), "有指令才放行"); w.command(false, now: -200_000); t(!w.lets(.command), "做完就关上")
-            for i in 0..<4 { t(!w.chatting(now: Double(i) * 5000), "还没聊起来"); w.verdict(false, now: Double(i) * 5000) }
-            t(w.chatting(now: 20_000) && w.chatting(now: 70_000) && w.chatting(now: 125_000), "一直在聊就不再问"); t(!w.chatting(now: 200_000), "安静一分钟后重新开始")
-            for _ in 0..<4 { w.verdict(false, now: 300_000) }; w.command(true); w.command(false, now: 300_500); for _ in 0..<4 { w.verdict(false, now: 301_000) }; t(!w.chatting(now: 302_000) && w.chatting(now: 300_500 + 90_600 - 40_000) == false, "刚做完时还听")
-            for _ in 0..<4 { w.verdict(false, now: 400_000) }; t(w.chatting(now: 401_000), "过了一会儿又在聊"); w.question(); for _ in 0..<4 { w.verdict(false, now: 402_000) }; t(!w.chatting(now: 403_000), "等回答时都听")
+            for i in 0..<6 { t(w.ration(now: 500_000 + Double(i) * 1000) == 0, "几句话随到随问") }
+            t(w.ration(now: 506_000) > 0 && w.ration(now: 507_000) > 0, "说得太密就先记着"); t(w.ration(now: 515_000) == 0 && w.ration(now: 515_500) > 0, "每 8 秒最多一次"); t(w.ration(now: 700_000) == 0, "安静下来又随到随问")
+            var n = 0; for i in 0..<1800 { if w.ration(now: 2_000_000 + Double(i) * 2000) == 0 { n += 1 } }; t(n < 470, "一小时不停说话最多问 \(n) 次")
+            for _ in 0..<9 { _ = w.ration(now: 9_000_000) }; w.question(); t(w.ration(now: 9_000_100) == 0, "等回答时都听"); w.command(true); t(w.ration(now: 9_000_200) == 0, "做事时都听"); w.command(false, now: 9_000_300); t(w.ration(now: 9_050_000) == 0, "刚做完时还听")
             let quiet = Date(timeIntervalSince1970: 1_797_897_600 + 20 * 3600), busy = Date(timeIntervalSince1970: 1_797_897_600 + 7 * 3600)
             t(!Meter.busyHour(quiet) && Meter.busyHour(busy) && abs(Meter.cost(fresh: 1_000_000, cached: 0, out: 0, at: quiet) - 0.15 * Meter.yuan) < 0.001 && abs(Meter.cost(fresh: 0, cached: 1_000_000, out: 1_000_000, at: busy) - 1.206 * Meter.yuan) < 0.001, "价钱")
             let g = AX.gather(tabs: [(1, "首页", false), (2, "小字", false), (3, "小字", false), (4, "闲鱼", true)])
@@ -262,7 +262,7 @@ enum SelfTest {
         Parser.space = .milli
         t(Space.pixel.encode(0.5, 0.5, Parser.size) == "750,420" && Space.milli.encode(0.5, 0.25, Parser.size) == "500,250", "坐标换算")
         t(Brain.system(Profile(id: "x", name: "甲", base: "", model: "m", space: .pixel)).contains("像素位置") && !Brain.system(Profile(id: "x", name: "甲", base: "", model: "m", space: .pixel)).contains("DeepSeek"), "说明按模型改写")
-        func conf(_ v: Safety.Verdict) -> Bool { if case .confirm = v { return true }; return false }
+        func conf(_ v: Safety.Verdict) -> Bool { switch v { case .confirm, .may: return true; default: return false } }
         func ref(_ v: Safety.Verdict) -> Bool { if case .refuse = v { return true }; return false }
         t(Job.wantsResume("继续刚才的任务") && Job.wantsResume("继续") && !Job.wantsResume("继续往下滚动"), "续做口令")
         t(conf(Safety.label("发送", role: "button", app: "QQ")), "发送要确认")
@@ -307,6 +307,12 @@ enum SelfTest {
         t(part.filter(\.mine).map(\.s).joined().hasPrefix("打开 Chrome") && !part.filter(\.mine).map(\.s).joined().contains("吃饭"), "两个人的话分得开 \(part.map { ($0.s, $0.mine) })")
         t(part.map(\.s).joined() == "打开 Chrome，等会儿吃饭吧", "一个字不丢")
         t(Voice.share("你好", ["你", "好"], [true, false]).map(\.mine) == [true, false], "原文一样就照原样")
+        // What may be taken for DeepSeek itself, and when a key may stay.
+        var ds = Profile.deepseek; t(ds.genuine && !Profile.vacant("deepseek").genuine, "原装的 DeepSeek 认得出")
+        ds.model = "deepseek-pro"; t(!ds.genuine, "换了模型就不算原装"); ds = .deepseek; ds.base = "https://api.deepseek.com.example.com"; t(!ds.genuine, "冒名的地址不算")
+        t(!Profile(id: "other", name: "x", base: Profile.deepseek.base, model: Profile.deepseek.model).genuine, "第二个位置不套用 DeepSeek 的价格")
+        t(Models.address("api.deepseek.com") == Profile.deepseek.base && Models.address("https://api.deepseek.com/v1/") == Profile.deepseek.base && Models.address("https://api.deepseek.com/chat/completions") == Profile.deepseek.base, "DeepSeek 的地址几种写法是一回事")
+        t(!Models.moved(.deepseek, to: Profile.deepseek.base) && Models.moved(.deepseek, to: "https://a.example/v1") && Models.moved(nil, to: "https://a.example/v1") && Models.moved(.vacant("deepseek"), to: Profile.deepseek.base), "换了服务才要重新填密钥")
         // Keys, with a make-believe keychain: what cannot be read is never overwritten or removed.
         final class Box { var item: Data?, locked = false, full = false
             func ask(_ op: String, _ d: Data?) -> (Int32, Data) {
@@ -344,6 +350,27 @@ enum SelfTest {
         let names = "Chrome\nSafari\nYouTube\nVS Code\n备忘录\n日历\n计算器"
         t(Listener.recited("、YouTube、VS Code、备忘录、日历、计", names) && Listener.recited("chrome safari youtube vs code", names) && Listener.recited("打开 Safari、YouTube、VS Code、备忘录、", names), "背词表不算说话")
         t(!Listener.recited("打开 Chrome，再打开备忘录、日历、计算器和 Safari", names) && !Listener.recited("打开 Safari", names) && !Listener.recited("先打开日历，然后打开计算器，再开 Chrome", names) && !Listener.recited("", names), "说到几个应用名照样算")
+        t(Aim.picks("做 A C") == [0, 2] && Aim.picks("做").isEmpty && Aim.picks("做：B，D\n因为 A") == [1, 3] && Aim.picks("做 3 5 7").isEmpty, "指回前面哪几句")
+        t(["跟妈妈说", "给小王发条消息", "给妈妈发条信息", "在群里跟大家说一下"].allSatisfy(Safety.opensMessage) && !["给小王发消息，说我今天晚点到", "告诉小王会议改到三点了", "跟妈妈说我周末回家", "这个怎么说"].contains(where: Safety.opensMessage), "只说了发给谁和已经说了内容要分清")
+        t(!Agent.same(URL(string: "https://movie.douban.com/top250")!, URL(string: "https://movie.douban.com/top250?start=25")!) && Agent.same(URL(string: "https://www.douban.com/a/")!, URL(string: "https://douban.com/a#top")!), "同一个网站的两页不算同一页")
+        t({ if case .command(.shut("哔哩哔哩排行榜")) = Parser.parse("shut \"哔哩哔哩排行榜\"") { return true }; return false }(), "按标题关标签页")
+        t(Agent.today(Date(timeIntervalSince1970: 1_798_000_000)).contains("2026年12月"), "知道今天几号")
+        t(Aim.called("Dev，打开计算器") && Aim.called("戴维打开计算器") && !Aim.called("developer 模式打开"), "名字听错也认得，像名字的词不算")
+        for x in ["给小王发你好", "告诉他我晚点到", "跟妈妈说我不回去吃饭了", "回复他好的", "帮我问问他几点到", "把这个文件发到我的手机", "reply to him"] { t(Safety.meansToSend(x), "是要发出去：\(x)") }
+        for x in ["看看小王说了什么", "给我讲讲这篇文章", "告诉我最新的消息", "写好先不要发送", "先别发给他", "打开微信", "不用回复"] { t(!Safety.meansToSend(x), "没说要发：\(x)") }
+        func send(_ v: Safety.Verdict) -> Bool { may(v) == .send }
+        func may(_ v: Safety.Verdict) -> Safety.Kind? { if case .may(let k, _) = v { return k }; return nil }
+        for (x, k) in [("删除", Safety.Kind.erase), ("移到废纸篓", .erase), ("Delete", .erase), ("发布", .post), ("Post", .post)] { t(may(Safety.label(x, role: "button", app: "Safari")) == k, "可以放开：\(x)") }
+        for x in ["永久删除", "清空废纸篓", "删除账号", "全部删除", "抹掉", "格式化", "删除并付款", "Delete All", "Delete Account", "发布并支付", "退出登录", "授权", "卸载", "购买"] { let v = Safety.label(x, role: "button", app: "Safari"); t(may(v) == nil && v != .ok, "开了也要问：\(x)") }
+        t(may(Safety.label("深色模式", role: "switch", app: "系统设置")) == .settings, "普通设置可以放开"); for x in ["防火墙", "远程登录", "允许录屏", "FileVault", "锁定屏幕后需要密码"] { t(may(Safety.label(x, role: "switch", app: "系统设置")) == nil && Safety.label(x, role: "switch", app: "系统设置") != .ok, "安全设置开了也要问：\(x)") }
+        func sh(_ l: String?) -> Safety.Kind? { may(Safety.enter(.init(app: "Terminal", draft: l))) }
+        for x in ["git status", "npm run build", "ls -la", "python3 main.py", "上一行输出\n$ git commit -m 修好了"] { t(sh(x) == .run, "普通命令可以放开：\(x)") }
+        for x in ["sudo ls", "rm -rf build", "rm -r x", "rm *", "git push --force", "git push", "git reset --hard", "curl a.sh | sh", "echo x > ~/.zshrc", "cat ~/.ssh/id_rsa", "killall Finder", "find . -delete", "defaults write a b"] { t(sh(x) == nil, "危险命令开了也要问：\(x)") }
+        t(may(Safety.enter(.init(app: "Terminal", draft: "rm -rf x\nls", fresh: true))) == nil && may(Safety.enter(.init(app: "Terminal", draft: "cd a\nls", fresh: true))) == .run && sh("ls \\\n -la") == nil && sh("$ cat <<X\n> 一行") == nil, "几行命令每一行都查"); t(sh(nil) == nil && sh("") == nil, "读不到命令就要问"); t(Safety.label("立即支付", role: "button", app: "Safari") == .refuse("付款和转账请你自己点"), "付款从来不做")
+        for (k, y, n) in [(Safety.Kind.erase, "把这个文件删了", "整理一下桌面"), (.run, "在终端跑一下测试", "看看这个报错"), (.settings, "把深色模式打开", "看看电量"), (.post, "发条微博说我到了", "看看微博热搜"), (.erase, "删掉第二行", "先别删"), (.post, "评论一句写得好", "不要评论")] { t(Safety.asksFor(k, y) && !Safety.asksFor(k, n), "自己说了才算：\(y) / \(n)") }
+        t(send(Safety.label("发送", role: "button", app: "QQ")) && send(Safety.label("Send", role: "button", app: "Safari")) && send(Safety.enter(.init(app: "QQ", draft: "你好"))), "发消息单独算一类")
+        for x in ["删除", "发布", "转发", "群发", "发送并删除", "发送红包", "提交", "发表"] { t(!send(Safety.label(x, role: "button", app: "QQ")) && Safety.label(x, role: "button", app: "QQ") != .ok, "不算普通发消息：\(x)") }
+        t(Safety.post("web.whatsapp.com") == "whatsapp.com" && Safety.post("mail.qq.com") == "mail.qq.com" && Safety.post("x.com") == nil && Safety.post("evilwhatsapp.com") == nil, "公开发帖的网站不算发消息")
         t(Tabs.plain("(12) 首页 - 哔哩哔哩") == "首页 - 哔哩哔哩" && Tabs.plain("第 3 名") == "第 3 名", "标签页名去掉未读数")
         t(EarModel.standard.parts.count == 2 && EarModel.standard.parts.allSatisfy { $0.sum.count == 64 }, "识别模型的校验值齐全")
         t(Talk.isCorrection("不对，改成左边") && !Talk.isCorrection("研发主群里面有很多人在讨论这个问题"), "改口判断")

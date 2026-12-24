@@ -32,8 +32,8 @@ import SwiftUI
     private var settings: NSWindow?
     private var item: NSStatusItem!
     private var lastEsc = 0.0
-    private var rest: Task<Void, Never>?
-    private var warmed = false, hinted = false
+    private var rest: Task<Void, Never>?, fade: Task<Void, Never>?
+    private var warmed = false, hinted = false, spokeAt = -1e12
     private var quiet = (0, ""), spoken = 0
     private let aim = Aim()
     private lazy var ear = Ear(self, aim)
@@ -71,6 +71,10 @@ import SwiftUI
         Task.detached(priority: .utility) { Voiceprint.shared.load() }
         Enroller.hush = { [weak self] in if self?.hud.model.mic == true { self?.toggleMic() } }
         aim.situation = { [weak self] in self?.agent.situation ?? "" }
+        aim.late = { [weak self] in self?.ear.late($0) }
+        agent.sinceSpoke = { [weak self] in nowMs() - (self?.spokeAt ?? -1e12) }
+        agent.overheard = { [weak self] in self?.aim.overheard($0) ?? "" }
+        m.insist = { [weak self] in guard let self, let s = self.hud.model.offer else { return }; self.hud.model.offer = nil; self.ear.late(s) }
         if Prefs.headless { control = Control(self); control?.start(); Task.detached { _ = Apps.installed() }; return }
         menu(); keys()
         Task.detached { _ = Apps.installed() }
@@ -206,15 +210,15 @@ import SwiftUI
         switch e {
         case .level(let v): let x = CGFloat(v); if abs(m.level - x) > 0.002 { m.level = x }
         case .partial(let u):
-            Wall.shared.heard()
-            m.heard = Hotwords.fix(u.text)
+            Wall.shared.heard(); spokeAt = nowMs()
+            m.heard = Hotwords.fix(u.text); m.offer = nil
             if !warmed { warmed = true; agent.preheat() }
             ear.partial(u)
         case .lull(let u): ear.lull(u); quiet = (u.id, u.text.folded)
         case .pause(let u): ear.pause(u)
         case .resumed(let id): ear.resumed(id)
         case .final(let u):
-            Wall.shared.heard()
+            Wall.shared.heard(); spokeAt = max(spokeAt, nowMs() - voice.silence)
             warmed = false
             // Lengths only: what was said is written down later, and only if it was meant for Dive.
             Trace.shared.log("heard", ["len": u.text.count, "early": quiet.0 == u.id && quiet.1 == u.text.folded, "quiet": Int(voice.silence), "who": "\(u.who)", "mixed": !u.words.isEmpty].merging(Prefs.headless ? ["s": u.text, "own": u.own, "turns": Voiceprint.shared.last] : [:]) { x, _ in x })
@@ -230,7 +234,7 @@ import SwiftUI
     var acted: Bool { agent.acted }
     var awaiting: Bool { agent.awaiting }
     var askedAt: Double? { hud.confirming ? hud.askedAt : nil }
-    func start(_ goal: String, hold: Hold) { agent.start(goal, hold: hold) }
+    func start(_ goal: String, hold: Hold) { agent.start(goal, hold: hold, goesOn: aim.goesOn(goal)) }
     func allow(_ h: Hold) { agent.allow(h) }
     func add(_ s: String, urgent: Bool, goal: String?) { agent.add(s, urgent: urgent, goal: goal) }
     func also(_ s: String, urgent: Bool) { agent.also(s, urgent: urgent) }
@@ -246,7 +250,12 @@ import SwiftUI
     }
     func ignored(_ s: String, sure: Bool) {
         Trace.shared.log("chat", ["len": s.count, "sure": sure])
-        if !agent.busy { hud.model.heard = ""; hud.model.status = sure ? "在听" : "没当成任务。要我做，就先喊一声 Dive" }
+        guard !agent.busy else { return }
+        hud.model.heard = ""
+        if sure { hud.model.status = "在听"; return }
+        // Nobody has to say it again: what comes next may make it clear, and until then one press is enough.
+        hud.model.status = aim.unclear(s) ? "听到了，接着说" : "听到了，没当成是对我说的"; hud.model.offer = s
+        fade?.cancel(); fade = Task { [weak self] in try? await Task.sleep(for: .seconds(15)); guard !Task.isCancelled, let m = self?.hud.model, m.offer == s else { return }; m.offer = nil; if self?.agent.busy == false { m.status = "在听" } }
     }
 
     // MARK: AgentUI
@@ -277,7 +286,7 @@ import SwiftUI
     func agent(show: [String]) { saidLog.append(show.joined(separator: "\n")); bubble.show(card: show) }
     func agent(ask: String) { saidLog.append(ask); bubble.show(ask, asking: true) }
     func agent(done: String) { bubble.show(done) }
-    func confirm(_ what: String) async -> Bool? { await hud.confirm(what) }
+    func confirm(_ what: String, always: String?) async -> Bool? { await hud.confirm(what, always: always) }
     func cancelConfirm() { hud.resolve(false) }
     func cursor(to p: CGPoint, label: String, tap: Bool) { bubble.acted = (p, nowMs()); overlay.move(to: p, label, tap: tap) }
     func mark(_ r: CGRect, _ text: String) { overlay.mark(r, text) }
@@ -369,12 +378,24 @@ import SwiftUI
         case "meter": return ["n": Meter.today.n, "yuan": Meter.today.yuan, "held": Wall.shared.held, "task": Meter.task, "capturing": agent.capturing, "chased": agent.chased, "driven": agent.reflexFired, "reflexes": agent.reflexes, "rules": agent.memo]
         case "lean": Agent.lean = o["on"] as? Bool ?? true; return ["ok": true]
         case "front": Prefs.bringFront = o["on"] as? Bool ?? true; return ["ok": true]
-        case "overhear": spoken += 1; ear.final(Utterance(id: 1_000_000 + spoken, at: nowMs(), text: o["text"] as? String ?? "")); return ["ok": true]
+        case "overhear": spoken += 1; Wall.shared.heard(); spokeAt = nowMs(); ear.final(Utterance(id: 1_000_000 + spoken, at: nowMs(), text: o["text"] as? String ?? "")); return ["ok": true]
+        case "talk" where Prefs.headless:
+            // What was heard before, and one more sentence: is it for Dive, and which of the earlier ones belong with it?
+            var out: [[String: Any]] = []; let was = aim.situation, old = aim.follow; defer { aim.situation = was; aim.follow = old; aim.forget() }
+            if let p = o["prompt"] as? String { aim.follow = p }
+            for c in o["cases"] as? [[String: Any]] ?? [] {
+                aim.recall((c["heard"] as? [[Any]] ?? []).compactMap { x in (x[0] as? Double).flatMap { t in (x[1] as? String).map { (t, $0) } } })
+                if let x = c["context"] as? String { aim.situation = { x } } else { aim.situation = { "Dive 空闲" } }
+                let s = c["s"] as? String ?? "", r = Aim.rule(s, busy: aim.pending); Wall.shared.heard(); Wall.shared.question()
+                let t = nowMs(), yes = r == .task ? true : r == .chat ? false : await aim.weigh(s, during: nil, at: nowMs()).value
+                out.append(["task": yes, "rule": "\(r)", "full": yes ? aim.full(s) : "", "wait": aim.unclear(s), "ms": Int(nowMs() - t)])
+            }
+            return ["r": out]
         case "aim":
             let l = o["lines"] as? [String] ?? [], was = aim.situation, alone = aim.beside; if let c = o["beside"] as? String { aim.beside = { _ in c } }; if let p = o["prompt"] as? String { aim.rival = p }; defer { aim.beside = alone; aim.rival = Brain.rival }; if let c = o["context"] as? String { aim.situation = { c } }; defer { aim.situation = was }
             var r: [[String: Any]] = []
             let on = o["busy"] as? Bool ?? false
-            for s in l { Wall.shared.heard(); if o["ration"] as? Bool != true { Wall.shared.verdict(true) }; let r0 = Aim.rule(s, busy: on), k = r0 == .task && !Aim.called(s) && aim.contested(nowMs()) ? .unsure : r0, t = nowMs(); let yes = k == .unsure && o["local"] as? Bool != true ? await aim.weigh(s, during: o["during"] as? String, at: nowMs()).value : k == .task; r.append(["s": s, "rule": "\(k)", "task": yes, "ms": Int(nowMs() - t)]) }
+            for s in l { Wall.shared.heard(); if o["ration"] as? Bool != true { Wall.shared.question() }; let r0 = Aim.rule(s, busy: on), k = r0 == .task && !Aim.called(s) && aim.contested(nowMs()) ? .unsure : r0, t = nowMs(); let yes = k == .unsure && o["local"] as? Bool != true ? await aim.weigh(s, during: o["during"] as? String, at: nowMs()).value : k == .task; r.append(["s": s, "rule": "\(k)", "task": yes, "ms": Int(nowMs() - t)]) }
             return ["r": r]
         case "stop": ear.stopped(); agent.stop(); return ["ok": true]
         // Tests may decline a confirmation, never grant one.
@@ -405,19 +426,21 @@ import SwiftUI
             // A stand-in service on this Mac, set up and switched to the way the settings do it.
             if let b = o["base"] as? String {
                 guard let a = Models.address(b) else { return ["error": "address"] }
-                var p = Profile(id: Models.otherID, name: o["name"] as? String ?? "甲", base: a, model: o["name"] as? String ?? "甲"); Models.other = p
-                do { let ids = try await Brain.shared.list(p); if let m = Models.match(p.model, ids) { p.model = m; Models.other = p } } catch { return ["error": error.localizedDescription] }
+                var p = Profile(id: Models.otherID, name: o["name"] as? String ?? "甲", base: a, model: o["name"] as? String ?? "甲"); Models.put(p)
+                do { let ids = try await Brain.shared.list(p); if let m = Models.match(p.model, ids) { p.model = m; Models.put(p) } } catch { return ["error": error.localizedDescription] }
                 if o["check"] as? Bool == true { _ = await Models.check(p) }
             }
             if let u = o["use"] as? String { Models.use(u) }
             let p = Models.pick("fast"); return ["id": p.id, "name": p.name, "model": p.model, "report": p.report, "refuses": Array(p.refuses).sorted(), "ready": Brain.shared.ready, "unpriced": Meter.unpriced]
         case "setup" where Prefs.headless:
             // The same steps the settings page takes, against a stand-in service on this Mac.
-            let m = SettingsModel(); m.otherBase = o["url"] as? String ?? ""; m.otherName = o["model"] as? String ?? ""; m.setUp(o["choose"] as? String)
+            let m = ModelForm(o["slot"] as? String ?? Models.otherID), first = [m.base, m.name]
+            if let u = o["url"] as? String { m.base = u }; if let n = o["model"] as? String { m.name = n }; if let k = o["key"] as? String { m.key = k }
+            if o["forget"] != nil { m.forget(); try? await Task.sleep(for: .milliseconds(200)) } else if o["restore"] != nil { m.restore() } else if o["look"] == nil { m.setUp(o["choose"] as? String) }
             for _ in 0..<300 { try? await Task.sleep(for: .milliseconds(100)); if !m.checking { break } }
-            return ["note": m.otherNote, "offers": m.offers, "model": Models.other?.model ?? "", "kept": Prefs.other?.offers ?? [], "ok": m.atHome]
+            let p = Models.slot(m.id); return ["note": m.note, "offers": m.offers, "model": p?.model ?? "", "base": p?.base ?? "", "title": m.title, "genuine": m.genuine, "ready": m.ready, "saved": m.saved, "first": first, "kept": p?.offers ?? [], "ok": m.home]
         case "warm": let t = nowMs(); do { try await Brain.shared.warm(); return ["ms": Int(nowMs() - t)] } catch { return ["error": error.localizedDescription] }
-        case "script": return ["r": await agent.runScript(o["lines"] as? [String] ?? [], on: o["app"] as? String, reuse: o["reuse"] as? Bool ?? false)]
+        case "script": return ["r": await agent.runScript(o["lines"] as? [String] ?? [], on: o["app"] as? String, reuse: o["reuse"] as? Bool ?? false, goal: o["goal"] as? String ?? "")]
         case "observe":
             let s = await agent.look(o["app"] as? String, desktop: o["desktop"] as? Bool ?? false)
             var r: [String: Any] = ["text": s.text, "secure": s.snap.hasSecure, "buried": s.snap.buried, "ms": Int(s.ms), "ax_ms": Int(s.snap.ms), "crop": "\(s.crop)"]
@@ -430,7 +453,7 @@ import SwiftUI
             // The question is a dummy: nothing is waiting on the answer except this test.
             var answer = "没回答", opened = 0
             let old = hud.model.settings; hud.model.settings = { opened += 1 }; defer { hud.model.settings = old }
-            if o["ask"] as? Bool == true { Task { answer = await hud.confirm("测试问题") .map { $0 ? "确认" : "取消" } ?? "超时" }; try? await Task.sleep(for: .milliseconds(450)) }
+            if o["ask"] as? Bool == true { Task { answer = await hud.confirm("测试问题", always: o["always"] as? String) .map { $0 ? "确认" : "取消" } ?? "超时" }; try? await Task.sleep(for: .milliseconds(450)) }
             let r = await hud.press(pts, wait: o["wait"] as? Int ?? 450, how: how)
             // Long enough for a start that was already under way to finish, if it wrongly does.
             if o["wait"] != nil { try? await Task.sleep(for: .milliseconds(900)) }
@@ -537,7 +560,7 @@ import SwiftUI
                 return ["error": "没找到"]
             }.value
         case "draw_bar" where Prefs.headless:
-            let m = HUDModel(); m.task = o["task"] as? String ?? ""; m.status = o["status"] as? String ?? ""; m.heard = o["heard"] as? String ?? ""; m.phase = .acting; m.mic = true; m.confirm = o["confirm"] as? String
+            let m = HUDModel(); m.task = o["task"] as? String ?? ""; m.status = o["status"] as? String ?? ""; m.heard = o["heard"] as? String ?? ""; m.phase = .acting; m.mic = true; m.confirm = o["confirm"] as? String; m.always = o["always"] as? String; m.offer = o["offer"] as? String
             let v = NSHostingView(rootView: HUDView(m: m).frame(width: 472).padding(12).background(Color(white: 0.75))); v.frame = NSRect(origin: .zero, size: v.fittingSize)
             v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(250))
             guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return ["error": "rep"] }
@@ -552,6 +575,8 @@ import SwiftUI
             v.cacheDisplay(in: v.bounds, to: r)
             try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: o["save"] as? String ?? "/tmp/settings.png")); return ["ok": true]
         // The test copy has a list of its own; the one in the settings is left alone.
+        case "pin" where Prefs.headless: guard let n = o["app"] as? String, let r = Apps.running(n) else { return ["error": "app"] }; agent.pinned = r.processIdentifier; agent.besides = []; return ["ok": true]
+        case "direct" where Prefs.headless: Prefs.direct = o["places"] as? [String] ?? []; return ["direct": Prefs.direct]
         case "hide" where Prefs.headless: Prefs.hidden = o["ids"] as? [String] ?? []; return ["hidden": Prefs.hidden, "windows": Apps.windows().map { $0.split(separator: "「")[0] }.map(String.init)]
         case "habits" where Prefs.headless: if let l = o["set"] as? [String] { Habits.set(l) }; return ["all": Habits.all, "in_prompt": Brain.system(Models.pick("fast")).contains("用户的习惯")]
         case "task" where Prefs.headless: return ["task": hud.model.task, "status": hud.model.status]

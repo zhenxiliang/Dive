@@ -26,6 +26,7 @@ enum KeyStore {
 
     /// Asks only whether there is a key. Never prompts. Which services have one is written down apart from the keys; before that, the item could only be DeepSeek's.
     static func present(_ id: String = "deepseek") -> Bool {
+        if Prefs.headless, let k = made(id) { return !k.isEmpty }
         if let l = Prefs.keyed { return l.contains(id) }
         return id == "deepseek" && SecItemCopyMatching(base as CFDictionary, nil) == errSecSuccess
     }
@@ -49,15 +50,17 @@ enum KeyStore {
     private static var vault = Vault(ask: { keeper($0, $1) })
     private static func use<T>(_ f: (inout Vault) -> T) -> T { lock.withLock { let r = f(&vault), t = vault.trouble; note.withLock { said = t }; return r } }
     /// May wait for a keychain prompt the first time; never call on the main thread.
-    static func load(_ id: String) -> String? { use { $0.table()?[id] } }
-    /// The hidden test copy can neither change nor remove a key of the person's.
+    static func load(_ id: String) -> String? { if Prefs.headless, let k = made(id) { return k.isEmpty ? nil : k }; return use { $0.table()?[id] } }
+    /// Keys made up by the hidden test copy, which can neither change nor remove one of the person's. An empty one stands for a removed one.
+    nonisolated(unsafe) private static var makeBelieve: [String: String] = [:]
+    static func made(_ id: String) -> String? { note.withLock { makeBelieve[id] } }
     @discardableResult static func save(_ key: String, for id: String) -> Bool {
-        guard !Prefs.headless else { return false }
+        if Prefs.headless { note.withLock { makeBelieve[id] = key }; return true }
         return use { let ok = $0.save(key, for: id); if ok { Prefs.keyed = $0.known }; return ok }
     }
     /// False when the key may still be there.
     @discardableResult static func clear(_ id: String) -> Bool {
-        guard !Prefs.headless else { return false }
+        if Prefs.headless { note.withLock { makeBelieve[id] = "" }; return true }
         return use { let ok = $0.clear(id); if ok { Prefs.keyed = $0.known }; return ok }
     }
 }
@@ -128,11 +131,16 @@ enum Prefs {
         get { headless ? testHidden : d.stringArray(forKey: "hidden") ?? [] }
         set { if headless { testHidden = newValue } else { d.set(newValue, forKey: "hidden") } }
     }
-    /// Which model decides, and the one the person set up beside DeepSeek. The key is not kept here.
-    nonisolated(unsafe) private static var testOther: Profile?, testBrain = "deepseek"
+    /// Which model decides, and what the two places hold. The keys are not kept here.
+    nonisolated(unsafe) private static var testMain: Profile?, testOther: Profile?, testBrain = "deepseek"
     static var brain: String {
         get { headless ? testBrain : d.string(forKey: "brain") ?? "deepseek" }
         set { if headless { testBrain = newValue } else { d.set(newValue, forKey: "brain") } }
+    }
+    /// Nil as long as the first place holds DeepSeek as it came.
+    static var main: Profile? {
+        get { headless ? testMain : d.data(forKey: "main").flatMap { try? JSONDecoder().decode(Profile.self, from: $0) } }
+        set { if headless { testMain = newValue } else { d.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "main") } }
     }
     static var other: Profile? {
         get { headless ? testOther : d.data(forKey: "other").flatMap { try? JSONDecoder().decode(Profile.self, from: $0) } }
@@ -158,6 +166,13 @@ enum Prefs {
         get { headless || d.object(forKey: "onlyMe") as? Bool ?? true }
         set { if !headless { d.set(newValue, forKey: "onlyMe") } }
     }
+    /// Where messages may go out without asking each time: apps by name, sites by address. "*" is everywhere.
+    nonisolated(unsafe) static var testDirect: [String] = []
+    static var direct: [String] {
+        get { headless ? testDirect : d.stringArray(forKey: "direct") ?? [] }
+        set { if headless { testDirect = newValue } else { d.set(newValue, forKey: "direct") } }
+    }
+    static func sendsDirect(_ place: String) -> Bool { let l = direct; return l.contains("*") || l.contains { $0.lowercased() == place.lowercased() } }
     /// Real pointer use. Off: the physical mouse is never moved.
     static var borrowPointer: Bool {
         get { d.bool(forKey: "borrowPointer") }

@@ -67,6 +67,22 @@ enum Hold: Equatable {
     func contested(_ at: Double) -> Bool
     func note(_ s: String)
     func speaker(since: Double) -> Who
+    /// Not taken for a task. It is remembered: the next sentence may show that it was one.
+    func missed(_ s: String, judged: Bool)
+    /// Whether the model was really asked about it, or it had to wait its turn.
+    func asked(_ s: String) -> Bool
+    /// The whole of a request that was said in pieces, once its last piece has been judged.
+    func full(_ s: String) -> String
+    /// Something said a moment ago is still undecided.
+    var pending: Bool { get }
+    func forget()
+}
+extension Judge {
+    func missed(_ s: String, judged: Bool) {}
+    func asked(_ s: String) -> Bool { true }
+    func full(_ s: String) -> String { s }
+    var pending: Bool { false }
+    func forget() {}
 }
 
 /// Decides what each sentence is and whom it is for, and hands the result to the acting side.
@@ -96,13 +112,15 @@ enum Hold: Equatable {
     static let yes: Set<String> = ["确认", "确认发送", "确认删除", "确认提交", "确认执行", "确认点击", "dive确认", "确认确认"]
     static let no: Set<String> = ["取消", "不要", "不行", "算了", "别发", "不发", "不可以", "不确认", "别点", "不用了"]
 
+    /// Said after something Dive did not take up: "对，做吧".
+    static let assent: Set<String> = ["对", "对的", "对啊", "对呀", "是", "是的", "是啊", "没错", "好", "好的", "行", "可以", "做", "做吧", "做啊", "去吧", "去做", "去做吧", "快点", "快做", "执行", "就这个", "继续", "可以做"]
     static let vague: Set<String> = ["好", "好的", "好呀", "好啊", "可以", "行", "行吧", "对", "对的", "是", "是的", "确定", "同意", "发吧", "发送", "嗯好", "ok"]
 
     init(_ h: Hands, _ j: Judge) { hands = h; judge = j }
 
     /// The words alone settle most sentences, but not while the person may be dictating "帮我写封邮件" to something else.
     private func rule(_ s: String, _ at: Double, busy: Bool = false) -> Aim.Kind {
-        let k = Aim.rule(s, busy: busy)
+        let k = Aim.rule(s, busy: busy || judge.pending)
         return k == .task && !Aim.called(s) && judge.contested(at) ? .unsure : k
     }
 
@@ -206,7 +224,7 @@ enum Hold: Equatable {
             guard hold == .guess else { return }
             Task { [self] in
                 guard await v.value, resting == s, state == .idle, !hands.busy, u.id > void, u.id == last else { return }
-                state = .guess(u.id, s); hands.start(s, hold: .guess)
+                state = .guess(u.id, s); hands.start(judge.full(s), hold: .guess)
             }
         }
     }
@@ -240,14 +258,14 @@ enum Hold: Equatable {
             if Self.vague.contains(f) { return }
         }
         if s.folded.isEmpty, !f.isEmpty { hands.stranger(f.count, yes: false) }
-        if Talk.isNoise(s) {
+        if Talk.isNoise(s), !(state == .idle && judge.pending && Self.assent.contains(s.folded)) {
             if mine { if case .live = state { link { [self] in hands.release(kept) } } else { hands.retreat() }; state = .idle }
             return
         }
         switch state {
         case .guess(u.id, let t):
             state = .idle
-            if t.folded == s.folded { judge.note(s); Trace.shared.log("spec_hit"); hands.release(s); return }
+            if t.folded == s.folded { let w = judge.full(s); judge.note(s); Trace.shared.log("spec_hit"); hands.release(w); return }
             Trace.shared.log("spec_miss")
             guard hands.acted else { hands.retreat(); decide(u, s); return }
             judge.note(s)
@@ -277,18 +295,21 @@ enum Hold: Equatable {
     private func decide(_ u: Utterance, _ s: String) {
         switch hands.awaiting ? .unsure : rule(s, u.at, busy: hands.busy) {
         case .task: give(s)
-        case .chat: hands.ignored(s, sure: true)
+        case .chat: judge.missed(s, judged: true); hands.ignored(s, sure: true)
         case .unsure:
             let v = judge.weigh(s, during: nil, at: u.at)
             Task { [self] in
                 let ok = await v.value
                 guard u.id > void else { return }
-                if ok { give(s) } else { hands.ignored(s, sure: false) }
+                if ok { give(s) } else { judge.missed(s, judged: judge.asked(s)); hands.ignored(s, sure: false) }
             }
         }
     }
-    private func give(_ s: String) {
-        judge.note(s)
+    /// Recognised a little late, or picked up again: it is carried out all the same.
+    func late(_ s: String) { guard state == .idle else { judge.missed(s, judged: true); return }; Trace.shared.log("late"); give(s) }
+    private func give(_ said: String) {
+        let s = judge.full(said)
+        judge.note(said)
         guard hands.busy else { hands.start(s, hold: .none); return }
         let fix = Talk.isCorrection(s)
         // Changing one's mind takes the question off the table.
@@ -313,7 +334,7 @@ enum Hold: Equatable {
         state = .idle
     }
     /// The stop button, Esc twice, or a spoken stop.
-    func stopped() { void = max(void, last); state = .idle; chain?.cancel(); chain = nil; frozen = false; resting = ""; steady = "" }
+    func stopped() { void = max(void, last); state = .idle; chain?.cancel(); chain = nil; frozen = false; resting = ""; steady = ""; judge.forget() }
     func typed(_ s: String) {
         switch state { case .guess: hands.retreat(); case .live: hands.release(kept); case .idle: break }
         state = .idle; resting = ""

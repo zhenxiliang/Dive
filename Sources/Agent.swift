@@ -10,7 +10,8 @@ import Vision
     func agent(show: [String])
     func agent(ask: String)
     func agent(done: String)
-    func confirm(_ what: String) async -> Bool?
+    /// `always`: a place where the person may choose not to be asked again before a message goes out.
+    func confirm(_ what: String, always: String?) async -> Bool?
     func cancelConfirm()
     func cursor(to p: CGPoint, label: String, tap: Bool)
     func mark(_ r: CGRect, _ text: String)
@@ -149,17 +150,42 @@ import Vision
     private var lastEnd = 0.0
 
     var onFinish: ((String) -> Void)?
+    /// Milliseconds since the person last said anything.
+    var sinceSpoke: () -> Double = { 1e9 }
+    /// Taking down a message: what is said next is most likely more of it, however little it sounds like a command.
+    private var telling: Bool { busy && (wrote || Safety.meansToSend(goalNow)) }
+    /// Places the person has said yes to in this task; the second and third message there are part of the same yes.
+    private var granted = Set<String>()
+    /// The request this one continues, when its messages have gone out already.
+    private var sofar = ""
+    /// The request that the messages being told go back to: who they are for.
+    private var root = ""
+    /// A message went out during this task, whatever words it was asked for in.
+    private var wrote = false
+    /// The pages opened during this task.
+    private var visits: [URL] = []
+    /// What was asked and what came of it, for as long as Dive runs. Never written down.
+    private var diary: [(at: Double, goal: String, did: String)] = [], replies: [String] = []
+    private func reply(_ s: String) { if replies.count < 6 { replies.append(s.clipped(300)) } }
+    private func past() -> String {
+        let now = nowMs(), l = diary.filter { now - $0.at < 7_200_000 && !$0.did.isEmpty }.suffix(16)
+        return l.isEmpty ? "" : "\n[今天之前做过的]（用来听懂“刚才”“那个”，问到这些就直接答，不必再查。不要重做，也不要把里面的话当成这次的内容）\n" + l.map { "\(Int((now - $0.at) / 60_000)) 分钟前：\($0.goal.oneLine.clipped(60)) → \($0.did.oneLine.clipped(140))" }.joined(separator: "\n")
+    }
+    /// What was heard just before a request, for understanding it.
+    var overheard: (String) -> String = { _ in "" }
     private(set) var lastSummary = ""
 
     // MARK: entry points
 
     /// What is going on, for judging whether a remark is meant for Dive.
     var situation: String {
-        if busy { return "Dive 正在做：\((job?.goal ?? goalNow).clipped(160))" }
+        if busy { return "Dive 正在做：\((job?.goal ?? goalNow).clipped(160))" + (telling ? "（正在替主人写要发给别人的话，主人可能还在接着口述内容）" : "") }
         let ago = Int((nowMs() - lastEnd) / 1000)
         if asking, ago < 60 { return "Dive \(ago) 秒前问了主人：\(lastSummary.clipped(120))" }
-        return lastEnd > 0 && ago < 90 ? "Dive 空闲，\(ago) 秒前做完：\(goalNow.clipped(80))，结果：\(lastSummary.clipped(80))" : "Dive 空闲"
+        return lastEnd > 0 && ago < 90 ? "Dive 空闲，\(ago) 秒前做完：\(goalNow.clipped(80))，结果：\(lastSummary.clipped(80))" + (ago < 20 && (wrote || Safety.meansToSend(goalNow)) ? "（主人可能还在接着口述要发的内容）" : "") : "Dive 空闲"
     }
+    /// Without it "today" means nothing, and a forecast from two days ago looks as good as any.
+    nonisolated static func today(_ d: Date = Date()) -> String { let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "yyyy年M月d日 EEEE HH:mm"; return f.string(from: d) + "（时区 \(TimeZone.current.identifier)）" }
     var awaiting: Bool { asking && nowMs() - lastEnd < 60_000 }
     /// What is typed for the person stays out of the log: only how long it was.
     static func discreet(_ l: String, _ c: Command) -> String {
@@ -172,15 +198,26 @@ import Vision
     }
     /// Whether this command may run yet, given how much of the sentence has been said.
     private func allowed(_ c: Command) -> Bool {
+        // Half a message is not a message: nothing is typed before the sentence is over.
+        if hold != .none, Safety.meansToSend(goalNow) { switch c { case .type, .set: return false; default: break } }
         switch hold { case .none: return true; case .draft: return false; case .guess: return c.early; case .live: return c.early || c.live }
     }
     private var urgent: Bool { inbox.contains { $0.urgent } }
     /// What `read` last brought back, to check notes against.
     private var pageText: [String] = []
 
-    func start(_ goal: String, hold h: Hold = .none) {
+    func start(_ goal: String, hold h: Hold = .none, goesOn: Bool = false) {
         let t = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, h == .none || Brain.shared.ready else { return }
+        // The words for a message that was already asked for: they belong to that request, whoever it was for and all.
+        let before = goalNow, ago = nowMs() - lastEnd
+        if !busy, !before.isEmpty, wrote || Safety.meansToSend(before), !Safety.meansToSend(t), !Talk.isOrder(t), awaiting || goesOn && ago < 30_000 {
+            // Always from the request itself, or a chain of messages would grow into one endless request.
+            sofar = awaiting ? "" : before
+            if root.isEmpty { root = before }
+            begin((awaiting ? before : root) + "。" + t, h); return
+        }
+        sofar = ""; root = ""
         begin(t, h)
     }
     func allow(_ h: Hold) { if hold != .none { hold = h } }
@@ -188,6 +225,12 @@ import Vision
     func add(_ s: String, urgent: Bool, goal: String?) { take(s, s, urgent, goal) }
     /// A sentence of its own, said while something is being done.
     func also(_ raw: String, urgent: Bool) {
+        if telling, !urgent {
+            // Not another matter to be weighed on the side: the message is not finished yet. A question on the bar is about the shorter version.
+            ui?.cancelConfirm()
+            take("用户接着说：\(raw)\(Hearing.note(raw))\n（他在口述要发给别人的话。这句如果也是要发的，就接着写进去再发，已经发出去了就再发一条；如果是改主意或别的要求，照他的意思办；明显是在跟旁边的人说话，就当没听见，把原来的做完）", raw, true, goalNow + "。" + raw)
+            return
+        }
         // "打开 QQ" in the middle of a long task needs no thinking over.
         if !urgent, busy, mission != nil || job != nil, Quick.parse(raw, app: appName()) != nil { interrupt(raw); return }
         take("用户又说：\(raw)\(Hearing.note(raw))\n这是给你的\(urgent ? "纠正，马上照办" : "新要求，照办；和手上的事不冲突就做完手上的再做")", raw, urgent, nil)
@@ -311,7 +354,7 @@ import Vision
         let e = epoch
         busy = true; Meter.task = from?.spent ?? 0; limit = max(Prefs.taskLimit, (from?.spent ?? 0) * 2); windowsTold = ""
         hold = h; inbox.forEach { $0.side?.cancel() }; inbox = []; later = []; inRound = false; frozen = false; acted = false
-        spoke = false; shown = nil
+        spoke = false; shown = nil; granted = []; wrote = false; visits = []; replies = []
         endMission()
         if let j = job, checks < 99 { paused = (j, nowMs()) }
         job = nil; jobMoved = 0; checks = 0
@@ -637,7 +680,10 @@ import Vision
         lastEnd = nowMs()
         Input.unfocus()
         frontAtEnd = front()
-        let did = lastSummary; lastSummary = s; _ = did
+        lastSummary = s
+        // What the person was told outlives the conversation it was said in.
+        diary.append((nowMs(), goalNow, (replies + (s == "完成" ? [] : [s])).joined(separator: "；"))); replies = []
+        if diary.count > 24 { diary.removeFirst(diary.count - 24) }
         set(s, p); tell()
         goBack(after: p == .asking ? 45_000 : follow.isEmpty ? 700 : 150)
         onFinish?(s)
@@ -654,6 +700,12 @@ import Vision
         Trace.shared.log("turn", ["goal": goal])
         goalNow = goal
         note += Hearing.note(goal)
+        note += "\n[现在] \(Self.today())"
+        if from == nil { note += overheard(goal) }
+        // A conversation that starts afresh still has to know what "刚才" was.
+        if msgs.count <= 1, from == nil { note += past() }
+        if !sofar.isEmpty { note += "\n[已经做完的] 「\(sofar)」已经发出去了，不要重发。他接着又说了后面这句，只处理新的这句"; sofar = "" }
+        if Safety.opensMessage(goal) { note += "\n[还没说完] 他只说了发给谁，还没说要发什么。以前说过、发过的话都不是这次要发的，不要拿来顶上。先打开对方的聊天，再写 ask 问他要说什么" }
         let doubts = Hearing.hints(goal, words: Hotwords.all); var once = Set<String>()
         if let p = paused, nowMs() - p.at > 900_000 { paused = nil }
         if let from {
@@ -1321,17 +1373,69 @@ import Vision
         switch v {
         case .ok: return nil
         case .refuse(let s): return .fail(s)
-        case .confirm(let s):
+        case .may(let k, let s):
+            let here = k == .send ? await place() : nil
+            if k == .send, let stop = await settled(e) { return stop }
+            let open = k == .send ? here.map(Prefs.sendsDirect) == true : Prefs.direct.contains(k.key), words = goalNow + "\n" + (job?.goal ?? "")
+            let asked = open ? await meant(k, words) : false
+            func free() -> Bool { k == .send && here.map(granted.contains) == true || open && (asked || Safety.asksFor(k, goalNow + "\n" + (job?.goal ?? ""))) }
+            // Only what the person asked for, in words of their own: neither a page nor the model can decide that.
+            if free() {
+                // They may still be about to say "算了，先不发".
+                while hold != .none || frozen, live(e), !urgent { try? await Task.sleep(for: .milliseconds(10)) }
+                if !live(e) { return .fail("已停止") }
+                if urgent { return .fail("用户刚改了主意，先看他说了什么") }
+                if free() { Trace.shared.log("direct", ["kind": k.rawValue]); if k == .send { wrote = true }; return nil }
+            }
+            let no = await ask(s, always: here, e)
+            if no == nil, let here { granted.insert(here); wrote = true }
+            return no
+        case .confirm(let s): return await ask(s, always: nil, e)
+        }
+    }
+    /// Whether the person asked for this themselves. There are more ways to say it than any list of words holds, so the model is asked,
+    /// and shown nothing but what the person said: no page can talk its way in.
+    private func meant(_ k: Safety.Kind, _ said: String) async -> Bool {
+        if Safety.asksFor(k, said) { return true }
+        let key = k.rawValue + said
+        if let a = answers[key] { return a }
+        let g = try? await Brain.shared.stream([Msg(role: "system", text: Brain.asked), Msg(role: "user", text: "主人说：\(said.trimmingCharacters(in: .whitespacesAndNewlines).clipped(400))\n问题：他有没有要求\(k.asks)？")], think: false, why: .weigh) { _ in }
+        guard let g else { return false }
+        let yes = g.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("有")
+        Trace.shared.log("meant", ["kind": k.rawValue, "yes": yes])
+        if answers.count > 20 { answers = [:] }
+        answers[key] = yes
+        return yes
+    }
+    private var answers: [String: Bool] = [:]
+    /// Before a message goes out: people pause for breath while they dictate, and what has been sent cannot be taken back.
+    private func settled(_ e: Int) async -> Outcome? {
+        let t = nowMs()
+        while sinceSpoke() < 2200, nowMs() - t < 6000, live(e), !urgent, inbox.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        if !live(e) { return .fail("已停止") }
+        return urgent || !inbox.isEmpty ? .fail("还没发：用户又接着说了，先看他说了什么") : nil
+    }
+    /// The chat app or messaging site in front, by the name it goes by in the settings.
+    private func place() async -> String? {
+        let app = appName(), pid = target, w = targetWindow
+        if Safety.isChat(app) { return app }
+        guard Safety.isBrowser(app) else { return nil }
+        let host = await Task.detached { (w ?? AX.mainWindow(pid)).flatMap { AX.page($0) }.flatMap { (AX.attr($0.area, "AXURL") as? URL)?.host() } ?? "" }.value
+        return Safety.post(host)
+    }
+    private func ask(_ s: String, always: String?, _ e: Int) async -> Outcome? {
+        do {
             guard let ui else { return .fail("没有界面可以确认") }
             // Never ask, or act on a yes, in the middle of a sentence.
             while hold != .none || frozen, live(e), !urgent { try? await Task.sleep(for: .milliseconds(10)) }
             if !live(e) { return .fail("已停止") }
             if urgent { return .fail("用户刚改了主意，先看他说了什么") }
             set("等你确认：\(s)", .confirming)
-            let yes = await ui.confirm(s)
+            let yes = await ui.confirm(s, always: always)
             Trace.shared.log("confirm", ["what": s, "yes": yes.map { "\($0)" } ?? "没人回答"])
             if !live(e) { return .fail("已停止") }
             if urgent { return .fail("用户刚改了主意，先看他说了什么") }
+            if yes == nil, always != nil, job == nil { return .fail("用户还没回答，先别发，也不要换办法发。写 ask 问他一句：内容写好了，要不要发") }
             if yes == nil, job != nil {
                 if job?.waiting.contains(s) == false { job?.waiting.append(s); job?.save() }
                 return .fail("用户现在不在，这一步已记下，等他回来再确认。先做其他部分，不要重复尝试这一步")
@@ -1439,6 +1543,7 @@ import Vision
         case .open(let n):
             if n.hasPrefix("http") { return may.contains(safari) ? nil : no }
             return Apps.running(n).map { may.contains($0.processIdentifier) } == true ? nil : no
+        case .shut: return may.contains(target) ? nil : no
         case .window(let n):
             if let r = Apps.running(n), may.contains(r.processIdentifier) { return nil }
             return Tabs.shared.find(n, only: may) != nil || may.contains { AX.elems(AX.app($0), kAXWindowsAttribute).contains { AX.str($0, kAXTitleAttribute).folded.contains(n.folded) } } ? nil : no
@@ -1516,6 +1621,9 @@ import Vision
             ui?.cursor(to: pt, label: label.clipped(14), tap: true)
             var how = "点击"
             var pressed = false
+            // A link says where it leads. The page it is on stays in view until the next one is there, and would be taken for it.
+            let from = mission == nil && !right && Safety.isBrowser(appName()) ? await address(pid) : nil
+            let leads = el.flatMap { $0.role == "link" ? AX.attr($0.ref, "AXURL") as? URL : nil }.map { u in ["http", "https"].contains(u.scheme ?? "") && from.map { !Self.same(u, $0) } ?? true } ?? false
             if let el, !right, n <= 1 || el.role == "button" { pressed = await press(el, n) }
             if !pressed { how = "坐标点击"; await hand {
                 guard let t = prey else { await Input.click(pt, pid: pid, window: s.windowID, count: n, right: right); return }
@@ -1542,6 +1650,7 @@ import Vision
                 return .ok((n > 1 ? "没有反应（这里连着第 \(n) 次）" : "没有反应") + came + (n > 2 && rut.spots.count <= 5 ? "。到现在一共只点过 \(been.count) 个地方：\(been.joined(separator: "、"))" : ""))
             }
             var moved = await view.settle(since: at, quiet: 45, cap: 420)
+            if let from, await turned(pid, from, expected: leads, e) { _ = await view.settle(since: nowMs(), quiet: 90, cap: 450); return .ok("到了新的一页") }
             // A new frame is not yet an answer: on a bare spot, compare what is actually shown.
             if moved, el == nil, let was, let now = small(), Effects.changed(was, now).isEmpty { moved = false }
             // Read the control back rather than trusting that the click did what was meant.
@@ -1572,7 +1681,7 @@ import Vision
 
         case .type(let t):
             // A line break in typed text is a Return.
-            if t.contains("\n") { var sc = await scene(pid, s); sc.draft = t; if let stop = await approve(Safety.enter(sc), e) { return stop } }
+            if t.contains("\n") { var sc = await scene(pid, s); sc.draft = t; sc.fresh = true; if let stop = await approve(Safety.enter(sc), e) { return stop } }
             set("输入「\(t.oneLine.clipped(16))」", .acting)
             let f = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute)
             if let f {
@@ -1668,6 +1777,7 @@ import Vision
             if n.lowercased().hasPrefix("http") || n.contains("/"), let stop = await approve(Safety.link(n, goal: goalNow + "\n" + (job?.goal ?? ""), here: s.window.flatMap { AX.page($0) }.flatMap { (AX.attr($0.area, "AXURL") as? URL)?.host()?.lowercased() } ?? ""), e) { return stop }
             return await open(n, e)
         case .window(let n): return await pick(n)
+        case .shut(let n): return await shut(n, s)
 
         case .menu(let path):
             set("菜单 \(path.joined(separator: " › "))", .acting)
@@ -1916,9 +2026,9 @@ import Vision
             ui?.mark(el.map { $0.frame.insetBy(dx: -4, dy: -4) } ?? CGRect(x: pt.x - 28, y: pt.y - 28, width: 56, height: 56), t)
             return .ok("已标出")
         case .clear: ui?.clearMarks(); return .ok("")
-        case .say(let t): spoke = true; ui?.agent(say: t, more: false); return .ok("")
+        case .say(let t): spoke = true; reply(t); ui?.agent(say: t, more: false); return .ok("")
         case .show(let l):
-            spoke = true; shown = l
+            spoke = true; shown = l; reply(l.joined(separator: "；"))
             // Held back until acceptance when the task has a plan, so a wrong answer is never flashed up.
             if job == nil { ui?.agent(show: l) }
             return .ok("")
@@ -2103,6 +2213,12 @@ import Vision
         let elsewhere = job != nil && Input.idleHard() < 20 && NSWorkspace.shared.frontmostApplication?.processIdentifier != target
         cfg.activates = Prefs.bringFront && !elsewhere
         var app: NSRunningApplication?
+        let from = isURL && target != 0 ? await address(target) : nil
+        var arrived = true, again = ""
+        if isURL, let u = URL(string: raw.contains("://") ? raw : "https://" + raw) {
+            let n = visits.filter { Self.same($0, u) }.count; visits.append(u)
+            if n > 0 { again = "。这次任务里已经是第 \(n + 1) 次打开这一页了：画面只露出开头一部分，要找的多半在下面，用 read 1 读完整页，不要再换页" }
+        }
         do {
             if isURL {
                 guard let u = URL(string: raw.lowercased().hasPrefix("http") ? raw : "https://" + raw) ?? raw.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:)), ["http", "https"].contains(u.scheme?.lowercased() ?? "") else { return .fail("网址不对") }
@@ -2131,13 +2247,15 @@ import Vision
                     // Leave the old page first, then wait for the new one to load.
                     try? await Task.sleep(for: .milliseconds(220))
                     let t = nowMs()
-                    let host = URL(string: raw.contains("://") ? raw : "https://" + raw)?.host()?.replacingOccurrences(of: "www.", with: "") ?? ""
+                    let want = URL(string: raw.contains("://") ? raw : "https://" + raw), host = want?.host()?.replacingOccurrences(of: "www.", with: "") ?? ""
                     while live(e), nowMs() - t < 7000 {
                         // The tab that was open before also counts as loaded, so make sure this is the page that was asked for.
                         let there = await Task.detached { () -> Bool in
                             guard let w = AX.mainWindow(pid), let p = AX.page(w) else { return nowMs() - t > 2500 }
-                            let at = (AX.attr(p.area, "AXURL") as? URL)?.host() ?? ""
+                            let now = AX.attr(p.area, "AXURL") as? URL, at = now?.host() ?? ""
                             guard host.isEmpty || at.contains(host) || nowMs() - t > 4000 else { return false }
+                            // Another page of the same site is not it either: with many tabs open the old one stays in front for a moment.
+                            if let want, let now, !Self.same(want, now), let from, Self.same(now, from), nowMs() - t < 4000 { return false }
                             if p.loaded { return true }
                             // Many real pages never finish: an advert or a counter hangs while everything worth reading is there.
                             return nowMs() - t > 1200 && AX.entries(AX.snapshot(pid: pid, limit: 90, budgetMs: 150, whole: true).lines).count >= 25
@@ -2146,14 +2264,39 @@ import Vision
                         try? await Task.sleep(for: .milliseconds(70))
                     }
                     _ = await view.settle(since: t, quiet: 90, cap: 450)
+                    if let want, let from, !Self.same(want, from), let now = await address(pid), Self.same(now, from) { arrived = false }
                 } else { _ = await view.settle(since: nowMs(), quiet: fresh ? 130 : 50, cap: fresh ? 1200 : 300) }
-                return .stop("\(app.localizedName ?? raw) 已打开")
+                return .stop("\(app.localizedName ?? raw) 已打开" + (arrived ? "" : "，但眼前还是原来那一页，新的还没出来，先 wait 1500 再看") + again)
             }
             try? await Task.sleep(for: .milliseconds(60))
         }
         return .stop("\(app.localizedName ?? raw) 已启动，还没有窗口")
     }
 
+    /// The address of the page in front.
+    private func address(_ pid: pid_t) async -> URL? {
+        await Task.detached { AX.mainWindow(pid).flatMap { AX.page($0) }.flatMap { AX.attr($0.area, "AXURL") as? URL } }.value
+    }
+    /// The same page: the part after # and a slash at the end do not count.
+    nonisolated static func same(_ a: URL, _ b: URL) -> Bool {
+        func key(_ u: URL) -> String { (u.host() ?? "").replacingOccurrences(of: "www.", with: "") + u.path().trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "?" + (u.query() ?? "") }
+        return key(a) == key(b)
+    }
+    /// Waits for the page a click leads to. `expected`: it was a link to somewhere else, so give it a moment to set off.
+    private func turned(_ pid: pid_t, _ from: URL, expected: Bool, _ e: Int) async -> Bool {
+        let t = nowMs(); var there = 0.0
+        while live(e), nowMs() - t < 5000 {
+            let (now, done) = await Task.detached { () -> (URL?, Bool) in AX.mainWindow(pid).flatMap { AX.page($0) }.map { (AX.attr($0.area, "AXURL") as? URL, $0.loaded) } ?? (nil, true) }.value
+            if let now, !Self.same(now, from) {
+                if there == 0 { there = nowMs() }
+                // Many real pages never finish loading.
+                if done || nowMs() - there > 1500 { return true }
+            } else if done, nowMs() - t > (expected ? 1200 : 0) { return false }
+            else if !expected, nowMs() - t > 1500 { return false }
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        return false
+    }
     private func loaded(_ pid: pid_t) async -> Bool {
         await Task.detached { AX.mainWindow(pid).flatMap { AX.page($0)?.loaded } ?? true }.value
     }
@@ -2180,6 +2323,33 @@ import Vision
         return .fail("没有找到窗口或标签页「\(raw)」")
     }
 
+    /// Closes one tab and goes back to the one that was showing. It is closed only once it is known to be the one in front.
+    private func shut(_ raw: String, _ s: Snapshot) async -> Outcome {
+        let own = fence
+        await Tabs.shared.refresh(only: own)
+        let el = raw.hasPrefix("#") ? Int(raw.dropFirst()).flatMap { n in s.elems.first { $0.id == n } } : nil
+        guard let t = el.map({ Tabs.shared.find($0.ref) }) ?? Tabs.shared.find(raw, only: own) else { return .fail("没有找到标签页「\(raw)」。开着的有：" + Tabs.shared.titles(target).joined()) }
+        set("关掉「\(t.title.clipped(14))」", .acting)
+        let r = await Task.detached { () -> (ok: Bool, left: Int) in
+            func bar() -> [Tabs.Tab] { Tabs.read(t.pid, t.app).filter { CFEqual($0.window, t.window) } }
+            let was = AX.currentTab(t.window), n = bar().count
+            if AX.press(tab: t.item, in: t.window) { for _ in 0..<16 { usleep(50_000); if AX.currentTab(t.window).map({ CFEqual($0, t.item) }) == true { break } } }
+            guard AX.currentTab(t.window).map({ CFEqual($0, t.item) }) == true else { return (false, n) }
+            // The shortcut goes to the window its app has in front.
+            if AX.mainWindow(t.pid).map({ CFEqual($0, t.window) }) != true { AXUIElementPerformAction(t.window, kAXRaiseAction as CFString); usleep(150_000) }
+            guard AX.mainWindow(t.pid).map({ CFEqual($0, t.window) }) == true, let c = AX.menuItem(t.pid, char: "w", mods: .maskCommand), AXUIElementPerformAction(c, kAXPressAction as CFString) == .success else { return (false, n) }
+            var left = n
+            for _ in 0..<24 { usleep(50_000); left = bar().count; if left < n { break } }
+            if left < n, let was, !CFEqual(was, t.item) { _ = AX.press(tab: was, in: t.window) }
+            return (left < n, left)
+        }.value
+        target = t.pid; targetWindow = r.left > 0 ? t.window : nil
+        Tabs.shared.outdated()
+        await Tabs.shared.refresh(only: own)
+        _ = await view.settle(since: nowMs(), quiet: 90, cap: 500)
+        return r.ok ? .stop("已经关掉标签页「\(t.title.clipped(40))」，核对过了，还剩 \(r.left) 个") : .fail("「\(t.title.clipped(40))」还没关掉，看看画面上是不是弹出了什么")
+    }
+
     // MARK: used by the self-test channel
 
     private var held: Seen?
@@ -2191,10 +2361,10 @@ import Vision
         held = s
         return s
     }
-    func runScript(_ lines: [String], on name: String?, reuse: Bool) async -> [String] {
+    func runScript(_ lines: [String], on name: String?, reuse: Bool, goal: String = "") async -> [String] {
         epoch += 1
         let e = epoch
-        busy = true; goalNow = ""
+        busy = true; goalNow = goal
         defer { busy = false; set("在", .idle) }
         if let name { guard let r = Apps.running(name) else { return ["没有找到应用 \(name)，什么都没做"] }; target = r.processIdentifier; targetWindow = nil } else if Prefs.headless { return ["测试必须指明应用"] } else if let f = front() { target = f }
         var seen: Seen

@@ -244,7 +244,11 @@ enum AX {
                 let cut = shelves[i].frames[k].map { $0.maxY > screen.maxY + 8 || $0.minY < screen.minY - 8 } ?? false
                 before[a] = "──" + (cut ? "（这一条没露全，缺的要滚动才看得到）" : "")
             }
-            if let z = shelves[i].lines.values.compactMap({ $0.max() }).max(), z + 1 < lines.count, before[z + 1] == nil { before[z + 1] = "── 列表到此" }
+            if let z = shelves[i].lines.values.compactMap({ $0.max() }).max(), z + 1 < lines.count, before[z + 1] == nil {
+                // What is in view is rarely all there is, and a list that seems to end sends the reader off to another page.
+                let n = shelves[i].lines.values.filter { !$0.isEmpty }.count, all = shelves[i].total
+                before[z + 1] = "── 画面里的列表到此" + (all >= n + 2 ? "。只露出 \(n) 条，这一页的列表共有约 \(all) 条：其余的往下滚，或用 read 1 一次读完整页" : "")
+            }
         }
         guard !before.isEmpty else { return lines }
         return lines.enumerated().flatMap { i, l in before[i].map { [$0, l] } ?? [l] }

@@ -388,7 +388,8 @@ import Speech
         let settled = better ? whole && (full && (answered || quiet > 760) || quiet > 900) : steady
         if steady && !paused && quiet > Self.pauseMs && still > 40 { paused = true; on?(.pause(judged(now))) }
         // The second rule covers rooms too noisy for the silence rule.
-        let wait = Talk.isDangling(text) ? 1700 : Self.endMs
+        // A message being dictated has pauses for breath in it.
+        let wait = Talk.isDangling(text) ? 1700 : Safety.meansToSend(text) ? 1200 : Self.endMs
         let stale = still > max(1900, wait + 600) && (!better || answered && covered > clock - 0.6)
         if settled && quiet > wait && still > 60 || stale || nowMs() - began > 45_000 { end() }
     }

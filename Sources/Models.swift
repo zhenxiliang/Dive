@@ -44,22 +44,28 @@ struct Profile: Codable, Identifiable, Equatable {
     var offers: [String]?
 
     static let deepseek = Profile(id: "deepseek", name: "DeepSeek‑V4.1 Flash", base: "https://api.deepseek.com", model: "deepseek-flash", fit: true)
-    var local: Bool { ["127.0.0.1", "localhost"].contains(URL(string: base)?.host() ?? "") }
+    var local: Bool { ["127.0.0.1", "localhost"].contains(host) }
+    var host: String { URL(string: base)?.host() ?? "" }
+    /// DeepSeek itself, as Dive was tested with it. Its prices, pace and habits hold for nothing else, whatever stands in its place.
+    var genuine: Bool { id == Profile.deepseek.id && host == Profile.deepseek.host && model == Profile.deepseek.model }
+    /// Set aside while its address changes: nothing can be sent anywhere.
+    static func vacant(_ id: String) -> Profile { Profile(id: id, name: "", base: "", model: "") }
 }
 
 enum Models {
     private static let lock = NSLock()
-    /// DeepSeek is built in; one more service of the person's own choosing can be set up beside it. The hidden test copy adds stand-ins.
-    private static var mem = [Profile.deepseek] + (Prefs.other.map { [$0] } ?? [])
+    /// Two places, each a URL, a key and a model. The first comes filled in with DeepSeek; the second is empty until the person fills it.
+    private static var mem = [Prefs.main ?? .deepseek] + (Prefs.other.map { [$0] } ?? [])
     private static var picks: [String: String] = ["fast": Prefs.brain, "deep": Prefs.brain]
-    static let otherID = "other"
-    static var other: Profile? {
-        get { lock.withLock { mem.first { $0.id == otherID } } }
-        set { lock.withLock { mem.removeAll { $0.id == otherID }; if let p = newValue { mem.append(p) }; Prefs.other = newValue } }
-    }
+    static let mainID = Profile.deepseek.id, otherID = "other"
+    static func slot(_ id: String) -> Profile? { lock.withLock { mem.first { $0.id == id } } }
+    static func put(_ p: Profile) { lock.withLock { if let i = mem.firstIndex(where: { $0.id == p.id }) { mem[i] = p } else { mem.append(p) }; keep(p) } }
+    private static func keep(_ p: Profile) { if p.id == mainID { Prefs.main = p == .deepseek ? nil : p } else if p.id == otherID { Prefs.other = p } }
+    /// Whether an address is another service than before. A key belongs to the service it was given for and never follows to another one.
+    static func moved(_ old: Profile?, to base: String) -> Bool { old?.host.lowercased() != URL(string: base)?.host()?.lowercased() }
     /// Takes effect with the next command.
     static func use(_ id: String) { lock.withLock { picks["fast"] = id; picks["deep"] = id }; Prefs.brain = id }
-    static var name: String { pick("fast").name }
+    static var name: String { let n = pick("fast").name; return n.isEmpty ? "模型" : n }
     /// What was typed as an address, as requests need it. nil when it is no address, or one that would send the key in the clear.
     static func address(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -67,6 +73,8 @@ enum Models {
         while s.hasSuffix("/") { s.removeLast() }
         for tail in ["/chat/completions", "/models", "/responses", "/messages"] where s.hasSuffix(tail) { s = String(s.dropLast(tail.count)) }
         guard let u = URLComponents(string: s), let h = u.host, !h.isEmpty, u.user == nil, u.query == nil, u.scheme == "https" || u.scheme == "http" && ["127.0.0.1", "localhost"].contains(h) else { return nil }
+        // DeepSeek answers under both; one spelling keeps it the same service.
+        if h.lowercased() == Profile.deepseek.host, ["", "/v1"].contains(u.path) { return Profile.deepseek.base }
         return u.path.isEmpty ? s + "/v1" : s
     }
     /// The service's own spelling of a model called out by name: "Demo 1.2 Vision" is its "demo-1.2-vision".
@@ -78,7 +86,7 @@ enum Models {
         get { lock.withLock { mem } }
         set { if Prefs.headless { lock.withLock { mem = newValue } } }
     }
-    static func update(_ id: String, _ f: (inout Profile) -> Void) { lock.withLock { if let i = mem.firstIndex(where: { $0.id == id }) { f(&mem[i]); if id == otherID { Prefs.other = mem[i] } } } }
+    static func update(_ id: String, _ f: (inout Profile) -> Void) { lock.withLock { if let i = mem.firstIndex(where: { $0.id == id }) { f(&mem[i]); keep(mem[i]) } } }
     /// "fast" acts; "deep" advises and accepts the finished work. Both are the same model.
     static func pick(_ role: String) -> Profile { lock.withLock { mem.first { $0.id == picks[role] } ?? mem[0] } }
     static func choose(_ role: String, _ id: String) { lock.withLock { picks[role] = id } }

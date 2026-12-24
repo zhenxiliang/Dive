@@ -1,8 +1,8 @@
 // 反射还在跑的时候，画面变了：按钮改成“删除”、画出来的按钮改字、同一应用换了窗口。把真正收到的点击和按键记到 /tmp/dive-程序名.jsonl。
-// 用法：TurnLab [几秒后按钮改成删除，0 不改] [几秒后换窗口，0 不换]。复制一份叫 TelegramLab 就会被当成聊天应用。
+// 用法：TurnLab [几秒后按钮改成删除，0 不改] [几秒后换窗口，0 不换] [按钮上的字]。复制一份叫 TelegramLab 就会被当成聊天应用。
 import AppKit
 let A = CommandLine.arguments, me = (A[0] as NSString).lastPathComponent, out = "/tmp/dive-\(me).jsonl", t0 = Date()
-let turn = A.count > 1 ? Double(A[1])! : 0, swap = A.count > 2 ? Double(A[2])! : 0
+let turn = A.count > 1 ? Double(A[1])! : 0, swap = A.count > 2 ? Double(A[2])! : 0, first = A.count > 3 ? A[3] : "继续"
 let app = NSApplication.shared; app.setActivationPolicy(.prohibited)
 FileManager.default.createFile(atPath: out, contents: Data())
 func log(_ d: [String: Any]) { var d = d; d["t"] = Int(Date().timeIntervalSince(t0) * 1000); guard let j = try? JSONSerialization.data(withJSONObject: d), let h = FileHandle(forWritingAtPath: out) else { return }; h.seekToEndOfFile(); h.write(j + Data("\n".utf8)); try? h.close() }
@@ -25,7 +25,7 @@ func make(_ title: String, _ label: String) -> (NSWindow, B, Drawn) {
     for v in [b, d, f] as [NSView] { w.contentView!.addSubview(v) }
     return (w, b, d)
 }
-let (w, b, d) = make("第一个窗口", "继续")
+let (w, b, d) = make("第一个窗口", first)
 w.orderBack(nil); app.setAccessibilityMainWindow(w); app.setAccessibilityWindows([w])
 NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in log(["ev": "key", "code": Int(e.keyCode), "app": me]); return e }
 func at(_ v: NSView) -> [Double] { let r = v.convert(v.bounds, to: nil), h = w.frame.height; return [Double(r.midX / w.frame.width) * 1000, Double((h - r.midY) / h) * 1000] }

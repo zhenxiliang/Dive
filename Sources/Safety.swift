@@ -2,9 +2,28 @@ import Foundation
 
 /// The local gate. Everything with consequences passes here, judged by what is really on the screen. The model cannot switch it off.
 enum Safety {
-    enum Verdict: Equatable { case ok; case confirm(String); case refuse(String) }
+    enum Verdict: Equatable { case ok; case confirm(String); case refuse(String)
+        /// Asked about like the others, unless the person has said that this kind of thing may simply be done.
+        case may(Kind, String)
+    }
+    /// What the person can choose not to be asked about. Money is not among them: Dive does not pay at all.
+    enum Kind: String, CaseIterable { case send, erase, run, settings, post
+        /// How the question reads when the person's own words are asked about it.
+        var asks: String { switch self { case .send: "把话发给别人、发到群里或回复别人"; case .erase: "删除、清掉或移走东西"; case .run: "在终端里执行命令"; case .settings: "改电脑或应用的设置、开关"; case .post: "公开发布、评论或回复" } }
+        /// Under this name it is kept with the places where messages may go out.
+        var key: String { self == .send ? "*" : "#" + rawValue }
+        var title: String { switch self { case .send: "发消息"; case .erase: "删除"; case .run: "在终端执行命令"; case .settings: "改系统设置"; case .post: "公开发帖和评论" } }
+        var still: String { switch self {
+            case .send: "群发、转发和发红包仍然会问。"
+            case .erase: "永久删除、清空废纸篓、格式化和删除账号仍然会问。"
+            case .run: "sudo、rm -rf、强制推送这类危险命令仍然会问。"
+            case .settings: "防火墙、密码、远程登录和隐私权限这类安全设置仍然会问。"
+            case .post: "发出去别人马上就能看到。" } }
+    }
     /// What Return would act on. `draft` is nil when the field cannot be read, which is itself a reason to ask.
-    struct Scene { var app = "", host = "", role = "", about = "", draft: String?, button = "", goal = "" }
+    struct Scene { var app = "", host = "", role = "", about = "", draft: String?, button = "", goal = ""
+        /// The draft is all new and all of it will run, not the last line of a window full of earlier output.
+        var fresh = false }
 
     private static let risky = ["发送", "发布", "发表", "提交", "删除", "删掉", "移除", "清空", "抹掉", "卸载", "格式化", "购买", "付款", "支付", "下单", "转账", "充值", "提现", "订阅", "退款",
         "授权", "同意并", "注销", "退出", "解散", "拉黑", "转发", "覆盖", "替换", "废纸篓", "不保存", "群发", "拨打", "呼叫",
@@ -69,11 +88,12 @@ enum Safety {
         // The last button of an order is often just "OK".
         if isMoney(app), ["确认", "确定", "同意", "继续", "ok", "confirm", "yes", "continue"].contains(n) { return .confirm("在\(app)点「\(name.oneLine)」") }
         let isSettings = app.contains("设置") || app.lowercased().contains("settings")
-        if isSettings && ["switch", "checkbox"].contains(role) { return .confirm("更改系统设置「\(name.clipped(24))」") }
+        if isSettings && ["switch", "checkbox"].contains(role) { let s = "更改系统设置「\(name.clipped(24))」"; return guards(name) ? .confirm(s) : .may(.settings, s) }
         guard !["row", "field", "textarea", "search", "text"].contains(role), let w = risky.first(where: { hit(n, $0) }) else { return .ok }
         // A short name is a button. A long one counts when it is a real button or opens with the risky word; long links are headlines.
         let opens = n.range(of: "^(permanently |yes,? |ok,? |永久|彻底|确认|确定|立即|是，|全部|一键)?" + NSRegularExpression.escapedPattern(for: w), options: .regularExpression) != nil
         guard n.count <= 24 || n.count <= 90 && (opens || ["button", "menuitem"].contains(role) && n.count <= 60) else { return .ok }
+        if let k = kind(n) { return .may(k, "点击「\(name.oneLine.clipped(40))」") }
         return .confirm("点击「\(name.oneLine.clipped(40))」（\(w)）")
     }
     private static func hit(_ n: String, _ w: String) -> Bool {
@@ -81,17 +101,71 @@ enum Safety {
         return n.range(of: "\\b" + NSRegularExpression.escapedPattern(for: w) + "\\b", options: .regularExpression) != nil
     }
 
+    /// The one kind of thing a button does, when it does nothing else besides.
+    static func kind(_ n: String) -> Kind? {
+        if isSend(n) { return .send }
+        guard n.range(of: "红包|付款|支付|转账|账号|账户|帐号|永久|彻底|清空|全部|所有|account|permanent|\\ball\\b|[¥$€]", options: .regularExpression) == nil else { return nil }
+        let hits = Set(risky.filter { hit(n, $0) }), erase: Set<String> = ["删除", "删掉", "移除", "废纸篓", "delete", "remove", "move to trash"], post: Set<String> = ["发布", "发表", "post", "publish"]
+        if hits.isEmpty { return nil }
+        return hits.isSubset(of: erase) ? .erase : hits.isSubset(of: post) ? .post : nil
+    }
+    /// Settings that keep others out.
+    static func guards(_ name: String) -> Bool { name.lowercased().range(of: "防火墙|密码|filevault|加密|远程|共享|隔空|辅助功能|录屏|录制|麦克风|摄像头|相机|定位|完全磁盘|输入监控|自动化|隐私|安全|锁定|触控 id|面容|登录|查找|开发者|允许|firewall|password|remote|sharing|accessibility|privacy|security|lock|touch id|login|find my|developer|allow", options: .regularExpression) != nil }
+    /// Commands that take everything along, cannot be undone, or reach beyond this person's own files.
+    static func isDrastic(_ line: String) -> Bool {
+        line.lowercased().range(of: #"\bsudo\b|\bsu\b|\brm\b.*\s-\w*[rf]|\brm\b.*[*~/]\s*$|\bdd\b|mkfs|diskutil|\bshutdown\b|\breboot\b|\bhalt\b|\bkill(all)?\b|\bpkill\b|\bchmod\b|\bchown\b|\bcsrutil\b|\bspctl\b|\btccutil\b|\bsecurity\b|\blaunchctl\b|\bcrontab\b|\bdefaults\s+(write|delete)\b|\bnvram\b|--force|--hard|\s-f\b|\bpush\b.*\s\+|git\s+clean|git\s+push|\bcurl\b|\bwget\b|\bssh\b|\bscp\b|\brsync\b|\bnc\b|\beval\b|base64|\bosascript\b|\|\s*(ba|z|)sh\b|>\s*/|>\s*~|\bdrop\s+(table|database)|\btruncate\b|\bdelete\s+from|\bfind\b.*-(delete|exec)|\bmv\b.*\s/dev/null|:\(\)|\bnpm\s+publish|\bdocker\b.*\bprune\b|\bhistory\b|\bpasswd\b|\bprintenv\b|\benv\b|\.ssh|\.env"#, options: .regularExpression) != nil
+    }
+    /// Whether the person's own words ask for this kind of thing. Words on the screen never count.
+    static func asksFor(_ k: Kind, _ said: String) -> Bool {
+        if k == .send { return meansToSend(said) }
+        let l = wanted(said.lowercased()).replacingOccurrences(of: "(先别|先不|别|不要|不用|不)(要|用|急着)?(删|清|去掉|执行|运行|跑|改|动|发|评论)", with: " ", options: .regularExpression)
+        let w: [String] = switch k {
+        case .erase: ["删", "移除", "去掉", "清理", "清掉", "扔掉", "废纸篓", "delete", "remove", "trash"]
+        case .run: ["终端", "命令", "执行", "运行", "跑一", "跑个", "跑测试", "编译", "构建", "安装", "提交", "拉取", "git", "npm", "pip", "brew", "python", "terminal", "run ", "build", "install", "commit", "pull"]
+        case .settings: ["设置", "打开", "关掉", "关闭", "关了", "开启", "调", "改", "切换", "换成", "模式", "turn on", "turn off", "enable", "disable", "switch"]
+        case .post: ["发布", "发表", "发帖", "发微博", "发朋友圈", "发小红书", "发条", "发个", "发一", "评论", "留言", "回复", "回帖", "post", "publish", "tweet", "comment", "reply"]
+        case .send: []
+        }
+        return w.contains { l.contains($0) }
+    }
+    /// A plain send button and nothing more: no money in it, nothing deleted along with it, not to everyone at once.
+    static func isSend(_ name: String) -> Bool {
+        let n = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.range(of: #"^(发送|发送消息|发送邮件|发送\s*\(s\)|send|send message|send now|send email)$"#, options: .regularExpression) != nil
+    }
+    /// Sites for messages between people. Where posts are public, sending is publishing, and that is always asked about.
+    private static let mailboxes = ["whatsapp.com", "messenger.com", "discord.com", "slack.com", "teams.microsoft.com", "teams.live.com", "telegram.org", "mail.google.com", "outlook.", "feishu.cn", "larksuite.com", "larkoffice.com", "dingtalk.com", "weixin.qq.com", "mail.qq.com", "mail.163.com"]
+    static func post(_ host: String) -> String? { let h = host.lowercased(); return mailboxes.first { h == $0 || h.hasSuffix("." + $0) || $0.hasSuffix(".") && h.hasPrefix($0) } }
+    /// Whether the person's own words ask for something to be sent. Words on the screen never count.
+    static func meansToSend(_ said: String) -> Bool {
+        let l = wanted(said.lowercased()).replacingOccurrences(of: "(告诉|回复|通知|给|跟|向)我(?!(的|自己|妈|爸|老|朋|同))", with: " ", options: .regularExpression).replacingOccurrences(of: "(先别|先不|别|不|没)(要|用|急着)?(发|回|告诉|通知)", with: " ", options: .regularExpression)
+        return ["发给", "发到", "发个", "发一", "发条", "发送", "发消息", "发信息", "发微信", "发短信", "发邮件", "发过去", "发出去", "回复", "回他", "回她", "回个", "回一", "告诉", "转告", "通知", "跟他说", "跟她说", "和他说", "和她说", "说一声", "问一下", "问下", "问问", "问他", "问她", "send", "reply", "tell ", "message "].contains { l.contains($0) } || l.range(of: "((给|向|跟)[^，。,.]{1,12}|(群里|那边)[^，。,.]{0,6})(发|回|说|讲|通知)", options: .regularExpression) != nil
+    }
+
+    /// Says who to write to and stops there: "跟妈妈说", "给小王发条消息".
+    static func opensMessage(_ said: String) -> Bool {
+        let t = said.trimmingCharacters(in: CharacterSet(charactersIn: " 。，、：:？！,.?!"))
+        return meansToSend(t) && t.range(of: "(说|说一下|说一声|说句话|讲|讲一下|内容是|(发|回)(一)?(条|个)?(消息|信息|微信|短信|话)?|告诉他|告诉她|回复他|回复她)$", options: .regularExpression) != nil
+    }
+
     /// Return: in a search box it searches, in a chat it speaks for the person, in a terminal it runs things.
     static func enter(_ s: Scene, forced: Bool = false) -> Verdict {
         let what = s.draft.map { $0.isEmpty ? "（没读到内容）" : $0.oneLine.clipped(80) } ?? "（读不到内容）", about = s.about.lowercased()
-        if isShell(s.app) || has(s.app, editor) && (about.contains("terminal") || about.contains("终端")) { return .confirm("在\(s.app)执行：\(s.draft?.isEmpty == false ? String(s.draft!.oneLine.suffix(80)) : "当前命令行")") }
+        if isShell(s.app) || has(s.app, editor) && (about.contains("terminal") || about.contains("终端")) {
+            let line = s.draft.flatMap { d in d.split(whereSeparator: \.isNewline).last { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }.map(String.init) ?? "", t = "在\(s.app)执行：\(line.isEmpty ? "当前命令行" : String(line.oneLine.suffix(80)))"
+            let all = (s.draft ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            // A command that cannot be read cannot be judged, nor one that began on a line before.
+            let part = line.trimmingCharacters(in: .whitespaces).hasPrefix(">") || all.dropLast().last?.hasSuffix("\\") == true
+            return line.isEmpty || part || isDrastic(line) || s.fresh && all.contains(where: isDrastic) ? .confirm(t) : .may(.run, t)
+        }
         if !s.button.isEmpty, case let v = label(s.button, role: "button", app: s.app), v != .ok { return v }
         if s.role == "search" || ["搜索", "查找", "search", "find", "地址", "address", "url", "网址"].contains(where: { about.contains($0) }) { return .ok }
         if isMoney(s.app) { return .confirm("在\(s.app)按回车：\(what)") }
-        if isChat(s.app) { return .confirm("在\(s.app)发送：\(what)") }
+        if isChat(s.app) { return .may(.send, "在\(s.app)发送：\(what)") }
         guard isBrowser(s.app) else { return .ok }
         if isLookup(s) { return .ok }
-        if people.contains(where: { s.host.contains($0) }) { return .confirm("在 \(s.host) 发送：\(what)") }
+        if post(s.host) != nil { return .may(.send, "在 \(s.host) 发送：\(what)") }
+        if people.contains(where: { s.host.contains($0) }) { return .may(.post, "在 \(s.host) 发送：\(what)") }
         if plain.contains(where: { s.host.contains($0) }) { return .ok }
         if forced || s.role == "textarea" { return .confirm("在 \(s.host.isEmpty ? "网页" : s.host) 提交：\(what)") }
         return .ok
@@ -101,7 +175,7 @@ enum Safety {
         // Space presses whatever button has the focus.
         if c.key == "space", ["button", "menuitem", "link"].contains(s.role) { return label(s.about, role: s.role, app: s.app) }
         if c.flags.contains(.maskCommand) {
-            if c.key == "delete" || c.key == "backspace" { return .confirm("用快捷键删除") }
+            if c.key == "delete" || c.key == "backspace" { return .may(.erase, "用快捷键删除") }
             if c.key == "q" { return .confirm("退出\(s.app)") }
         }
         return .ok

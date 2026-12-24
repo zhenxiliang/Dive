@@ -20,6 +20,8 @@ enum Command: Equatable {
     case slide(Place, Double)
     case open(String)
     case window(String)
+    /// One open tab, by its title.
+    case shut(String)
     case menu([String])
     case menus(String?)
     case wait(Int)
@@ -124,7 +126,7 @@ enum Parser {
         guard space == .milli, size.height <= 1000, size.width > 1000, xy.count >= 2 else { return false }
         return stride(from: 0, to: xy.count, by: 2).contains { xy[$0] > 1000 && xy[$0] <= size.width + 2 }
     }
-    static let verbs: Set<String> = ["click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "menu", "menus", "wait", "look", "find", "read", "zoom", "drag", "slide", "point", "clear", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "resume", "remember", "forget", "ignore", "shape", "reflex", "middle", "long", "move", "down", "up", "think", "js"]
+    static let verbs: Set<String> = ["click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "menus", "wait", "look", "find", "read", "zoom", "drag", "slide", "point", "clear", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "resume", "remember", "forget", "ignore", "shape", "reflex", "middle", "long", "move", "down", "up", "think", "js"]
     static func parse(_ raw: String, lenient: Bool = false) -> ParseResult {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("//") || s.hasPrefix("<") { return .blank }
@@ -143,7 +145,7 @@ enum Parser {
         func bad() -> ParseResult {
             let big = a.compactMap { num($0.text) }.contains { $0 > 1000 }
             if slip(a.filter { !$0.quoted }.flatMap { $0.text.split(whereSeparator: { ",|".contains($0) }).compactMap { Double($0) } }) { return .bad(pixels) }
-            let known = ["click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "menu", "wait", "look", "find", "read", "drag", "slide", "point", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "shape", "reflex", "middle", "long", "move", "down", "up"].contains(verb)
+            let known = ["click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "wait", "look", "find", "read", "drag", "slide", "point", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "shape", "reflex", "middle", "long", "move", "down", "up"].contains(verb)
             return .bad("这条没有执行：\(raw.clipped(60))。" + (big ? "坐标超出了 0 到 1000 的范围" : known ? "\(verb) 的写法不对，照说明里的格式写" : "没有 \(verb) 这个命令"))
         }
         func place(_ i: Int) -> (Place, Int)? {
@@ -243,6 +245,9 @@ enum Parser {
         case "open", "launch":
             let n = a.map(\.text).joined(separator: " ")
             return n.isEmpty ? bad() : .command(.open(n))
+        case "shut", "close":
+            let n = a.map(\.text).joined(separator: " ")
+            return n.isEmpty ? bad() : .command(.shut(n))
         case "window", "switch":
             let n = a.map(\.text).joined(separator: " ")
             return n.isEmpty ? bad() : .command(.window(n))

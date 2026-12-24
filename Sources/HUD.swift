@@ -12,6 +12,11 @@ import SwiftUI
     @Published var typing = false
     @Published var draft = ""
     @Published var confirm: String?
+    /// Where the message in question would go, when the person may say that such messages need no asking from now on.
+    @Published var always: String?
+    /// Heard, but not taken for a request.
+    @Published var offer: String?
+    var insist: () -> Void = {}
     var toggleMic: () -> Void = {}
     var send: (String) -> Void = { _ in }
     var stop: () -> Void = {}
@@ -83,11 +88,12 @@ struct HUDView: View {
                         .onAppear { focused = true }
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(!m.heard.isEmpty ? m.heard : !m.task.isEmpty ? m.task : m.status).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(m.heard.isEmpty ? .tail : .head)
-                        if !m.heard.isEmpty || !m.task.isEmpty { Text(m.status).font(.system(size: 11)).foregroundStyle(.white.opacity(0.62)).lineLimit(1) }
+                        Text(!m.heard.isEmpty ? m.heard : !m.task.isEmpty ? m.task : m.offer ?? m.status).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(m.heard.isEmpty ? .tail : .head)
+                        if !m.heard.isEmpty || !m.task.isEmpty || m.offer != nil { Text(m.status).font(.system(size: 11)).foregroundStyle(.white.opacity(0.62)).lineLimit(1) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if m.offer != nil, m.heard.isEmpty, m.task.isEmpty, !m.typing { Button("做这个") { m.insist() }.buttonStyle(Pill(fill: accent, text: .black)) }
                 IconButton(name: m.typing ? "xmark" : "keyboard", help: m.typing ? "收起输入框" : "打字") { m.typing.toggle(); m.focus(); m.resize() }
                 if m.phase != .idle { IconButton(name: "stop.fill", help: "停止（连按两次 Esc）", color: .red) { m.stop() } }
                 IconButton(name: "gearshape", help: "设置") { m.settings() }
@@ -101,7 +107,13 @@ struct HUDView: View {
                     }
                     Spacer()
                     Button("取消") { m.answer(false) }.buttonStyle(Pill(fill: .white.opacity(0.16), text: .white))
-                    Button("确认") { m.answer(true) }.buttonStyle(Pill(fill: .orange, text: .black))
+                    Button(m.always == nil ? "确认" : "发送") { m.answer(true) }.buttonStyle(Pill(fill: .orange, text: .black))
+                }
+                if let a = m.always {
+                    HStack {
+                        Text("不想每次都问？").font(.system(size: 12)).foregroundStyle(.white.opacity(0.62)); Spacer()
+                        Button("以后在\(a.clipped(16))直接发") { Prefs.direct = Prefs.direct.filter { $0 != a } + [a]; m.answer(true) }.buttonStyle(Pill(fill: .white.opacity(0.16), text: .white))
+                    }
                 }
             }
         }
@@ -190,19 +202,19 @@ final class FirstClickView<V: View>: NSHostingView<V> {
     /// When the question on the bar appeared.
     private(set) var askedAt = 0.0
     /// nil means nobody answered.
-    func confirm(_ s: String) async -> Bool? {
+    func confirm(_ s: String, always: String? = nil) async -> Bool? {
         resolve(false)
-        model.confirm = s; model.resize(); askedAt = nowMs()
+        model.always = always; model.confirm = s; model.resize(); askedAt = nowMs()
         return await withCheckedContinuation { c in
             waiter = c
             Task { [weak self] in
-                try? await Task.sleep(for: .seconds(25))
+                try? await Task.sleep(for: .seconds(always == nil ? 25 : 60))
                 if self?.model.confirm == s { self?.resolve(nil) }
             }
         }
     }
     func resolve(_ v: Bool?) {
-        if model.confirm != nil { model.confirm = nil; model.resize() }
+        if model.confirm != nil { model.confirm = nil; model.always = nil; model.resize() }
         let w = waiter; waiter = nil
         w?.resume(returning: v)
     }

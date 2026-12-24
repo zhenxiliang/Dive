@@ -7,13 +7,13 @@ final class Wall: @unchecked Sendable {
     /// `command`: part of a task. `weigh`: one sentence, words only, to tell whether it was meant for Dive. `trial`: a button in the settings.
     enum Why: String { case command, weigh, trial }
     private let l = NSLock()
-    private var open = false, spokeAt = -1e12, closedAt = -1e12, asking = false, idle: [Double] = []
+    private var open = false, spokeAt = -1e12, closedAt = -1e12, asking = false, purse = 6.0, filledAt = 0.0
     private(set) var held = 0
 
     /// Open from the moment a command is taken until it is finished or stopped.
-    func command(_ on: Bool, now: Double = nowMs()) { l.withLock { if open && !on { closedAt = now }; open = on; if on { idle = []; asking = false } } }
+    func command(_ on: Bool, now: Double = nowMs()) { l.withLock { if open && !on { closedAt = now }; open = on; if on { asking = false } } }
     /// Dive has put a question to the person: any short answer counts.
-    func question() { l.withLock { asking = true; idle = [] } }
+    func question() { l.withLock { asking = true } }
     /// Something was just said, and may be asked about for a few seconds.
     func heard() { l.withLock { spokeAt = nowMs() } }
     func lets(_ w: Why) -> Bool {
@@ -23,17 +23,17 @@ final class Wall: @unchecked Sendable {
             return ok
         }
     }
-    /// People talking to each other: after four sentences in a row that were not for Dive, stop asking about more of them until a minute of quiet, or a plain command.
-    func chatting(now: Double = nowMs()) -> Bool {
+    /// How long the next question of this kind has to wait, in milliseconds. A few in a row go at once; talk without end gets one every eight
+    /// seconds, for all that was said in between. So nothing is passed over, and what it can cost has a ceiling.
+    func ration(now: Double = nowMs()) -> Double {
         l.withLock {
             // Right after a task, "that's not right" and "the second one" are about it.
-            guard !open, !asking, now - closedAt > 90_000 else { return false }
-            guard idle.count >= 4, let last = idle.last, now - last < 60_000 else { if let last = idle.last, now - last >= 60_000 { idle = [] }; return false }
-            idle.append(now); idle.removeFirst(idle.count - 4)
-            return true
+            guard !open, !asking, now - closedAt > 90_000 else { return 0 }
+            purse = min(6, purse + (now - filledAt) / 8000); filledAt = now
+            if purse >= 1 { purse -= 1; return 0 }
+            return (1 - purse) * 8000
         }
     }
-    func verdict(_ forDive: Bool, now: Double = nowMs()) { l.withLock { if forDive { idle = [] } else { idle.append(now); if idle.count > 4 { idle.removeFirst() } } } }
 }
 
 /// What was used, counted on this Mac from the figures DeepSeek sends back.
@@ -54,8 +54,8 @@ enum Meter {
     static func add(input: Int, hit: Int, out: Int, by p: Profile = .deepseek) {
         let h = hit < 0 ? input * 3 / 4 : hit, k = day(Date())
         // Another service charges its own prices. When they are not known, that is said instead of guessing.
-        let known = p.id == "deepseek" || p.inPrice != nil && p.outPrice != nil
-        let c = p.id == "deepseek" ? cost(fresh: input - h, cached: h, out: out) : known ? (Double(input) * p.inPrice! + Double(out) * p.outPrice!) / 1e6 : 0
+        let known = p.genuine || p.inPrice != nil && p.outPrice != nil
+        let c = p.genuine ? cost(fresh: input - h, cached: h, out: out) : known ? (Double(input) * p.inPrice! + Double(out) * p.outPrice!) / 1e6 : 0
         l.withLock {
             load(); spent += c
             let was = tally[k] ?? [0, 0]; tally[k] = [was[0] + 1, was[1] + c, (was.count > 2 ? was[2] : 0) + (known ? 0 : 1)]

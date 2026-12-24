@@ -44,6 +44,10 @@ final class Tabs: @unchecked Sendable {
         }
         l.withLock { kept = found; at = nowMs(); reading = false }
     }
+    func find(_ e: AXUIElement) -> Tab? { l.withLock { kept }.first { CFEqual($0.item, e) } }
+    func titles(_ pid: pid_t) -> [String] { l.withLock { kept }.filter { $0.pid == pid }.prefix(30).map { "「\(Self.plain($0.title).clipped(32))」" } }
+    /// One has just been closed: read them again next time, however recent the list is.
+    func outdated() { l.withLock { at = 0 } }
     /// Counters in front of a title change by the minute and say nothing about which page it is.
     static func plain(_ s: String) -> String { s.replacingOccurrences(of: #"^\s*[\(（\[]\d+\+?[\)）\]]\s*"#, with: "", options: .regularExpression) }
     /// Those in other windows. The tabs of the window being worked in are listed with its controls.
