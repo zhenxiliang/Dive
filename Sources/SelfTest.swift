@@ -1,0 +1,459 @@
+import CoreGraphics
+import Foundation
+
+enum SelfTest {
+    static func run() -> Bool {
+        var bad = 0, n = 0
+        func eq(_ s: String, _ c: Command, line: Int = #line) { n += 1; let r = Parser.parse(s); if r != .command(c) { bad += 1; print("✗ \(line) \(s) → \(r)") } }
+        func t(_ v: Bool, _ s: String, line: Int = #line) { n += 1; if !v { bad += 1; print("✗ \(line) \(s)") } }
+        eq("click #12", .click(.elem(12), count: 1, right: false))
+        eq("click 512 300", .click(.at(512, 300), count: 1, right: false))
+        eq("`click #5 3`", .click(.elem(5), count: 3, right: false))
+        eq("1. double #2", .click(.elem(2), count: 2, right: false))
+        eq("right 10 20", .click(.at(10, 20), count: 1, right: true))
+        eq("press #4", .click(.elem(4), count: 1, right: false))
+        eq("press cmd+t", .key(["cmd+t"]))
+        eq("key down down return", .key(["down", "down", "return"]))
+        eq("type \"你好 世界\"", .type("你好 世界"))
+        eq("type “你好”", .type("你好"))
+        eq("type \"a\\nb \\\"c\\\"\"", .type("a\nb \"c\""))
+        eq("set #7 \"海风\"", .set(7, "海风"))
+        eq("pick #3 \"杭州\"", .pick(3, "杭州"))
+        eq("type #7 \"海风\"", .set(7, "海风"))
+        eq("type \"#7\"", .type("#7"))
+        eq("scroll down 5", .scroll(nil, dx: 0, dy: -450))
+        eq("scroll #9 up", .scroll(.elem(9), dx: 0, dy: 450))
+        eq("path 100 200 300 200 | 0 0 5 5", .path([[100, 200, 300, 200], [0, 0, 5, 5]]))
+        eq("drag 1 2 3 4", .drag(.at(1, 2), .at(3, 4))); eq("drag 1 2 3 4 5 6", .path([[1, 2, 3, 4, 5, 6]])); eq("drag #12 to \"已完成\"", .drag(.elem(12), .text("已完成"))); eq("drag \"卡片甲\" 到 #3", .drag(.text("卡片甲"), .elem(3))); eq("drag #5 by -200 0", .pull(.elem(5), dx: -200, dy: 0)); eq("slide #7 70%", .slide(.elem(7), 70)); eq("drag \"移动\" near \"甲\" to 500 300", .drag(.beside("移动", "甲"), .at(500, 300)))
+        t(Safety.isHumanCheck(["文字 \"请按住滑块，拖动到最右边\""]) && Safety.isHumanCheck(["向右滑动完成验证"]) && Safety.isHumanCheck(["文字 \"点击两个形状相同的物体\""]) && Safety.isHumanCheck(["请依次点击下图中的文字"]) && !Safety.isHumanCheck(["点击图片查看大图", "选择所有商品"]) && !Safety.isHumanCheck(["音量", "拖动卡片可以排序"]), "人机验证认得出")
+        // 网页里的大块画面露出多少、要滚多少
+        let win = CGRect(x: 0, y: 100, width: 1320, height: 653), half = AX.cutOff(CGRect(x: 210, y: 532, width: 900, height: 600), by: win)
+        t(half.map { $0.below && !$0.tall && $0.steps == 5 && abs($0.shown - 0.368) < 0.01 } == true, "游戏只露出上面一截")
+        t(AX.cutOff(CGRect(x: 210, y: 120, width: 900, height: 600), by: win) == nil, "整个都在画面里就不提")
+        t(AX.cutOff(CGRect(x: 210, y: -300, width: 900, height: 600), by: win).map { !$0.below } == true, "滚过头了要往回")
+        t(AX.cutOff(CGRect(x: 210, y: 300, width: 900, height: 900), by: win)?.tall == true, "比窗口还高")
+        t(AX.cutOff(CGRect(x: 210, y: 700, width: 320, height: 250), by: win) == nil, "小广告不算")
+        // 代码里一条 act 写了几步
+        t(Agent.parts("click 145 190; click 665 390") == ["click 145 190", "click 665 390"] && Agent.parts("click 1 2") == ["click 1 2"], "分号隔开的几步")
+        t(Agent.parts("type \"甲;乙\"；key return\n") == ["type \"甲;乙\"", "key return"], "引号里的分号不拆")
+        // 一口气重复同样的几步
+        t(Agent.rhythm(Array(repeating: ["click 1 2", "click 3 4"], count: 5).flatMap { $0 }).map { $0.few == 2 && $0.times == 5 } == true, "两步来回")
+        t(Agent.rhythm(["click #1", "click #2", "click #1", "click #2", "click #1", "click #2"]) == nil, "三遍还不算")
+        t(Agent.rhythm(Array(repeating: "key down", count: 11)) == nil && Agent.rhythm(Array(repeating: "key down", count: 12)) != nil, "同一个键十二下才算")
+        t(Agent.rhythm((1...20).map { "click #\($0)" }) == nil, "各不相同")
+        eq("open \"QQ 音乐\"", .open("QQ 音乐"))
+        eq("menu \"文件\" \"新建\"", .menu(["文件", "新建"]))
+        eq("menu \"文件>新建\"", .menu(["文件", "新建"]))
+        eq("menus \"文件\"", .menus("文件"))
+        eq("wait 500", .wait(500)); eq("wait 2", .wait(2000)); eq("wait \"完成\"", .waitText("完成"))
+        eq("look", .look(desktop: false)); eq("look desktop", .look(desktop: true)); eq("look desktop 2", .screen(2))
+        eq("point #3 \"点这里\"", .point(.elem(3), "点这里"))
+        eq("keep \"赢或输\"", .keep("赢或输")); eq("find \"第 5 期\"", .find("第 5 期"))
+        eq("plan \"查价格\" \"写表格\"", .plan(["查价格", "写表格"])); eq("plan \"查价格；写表格\"", .plan(["查价格", "写表格"])); eq("tick 1 2", .tick([1, 2])); eq("note \"LG 2199 元\"", .note("LG 2199 元"))
+        eq("show \"结果\" \"A 1 元\" \"B 2 元\"", .show(["结果", "A 1 元", "B 2 元"])); eq("show \"结果\\nA 1 元\"", .show(["结果", "A 1 元"]))
+        eq("use 245 160 300 715", .use(.at(245, 160), .at(300, 715))); eq("use #3 300 715", .use(.elem(3), .at(300, 715))); eq("see \"阳光75\"", .see("阳光75"))
+        eq("grid 草地 5 9 52 238 956 978", .grid("草地", rows: 5, cols: 9, [52, 238, 956, 978])); eq("use 245 160 草地:1:3", .use(.at(245, 160), .cell("草地", 1, 3))); eq("click 棋盘：2：4", .click(.cell("棋盘", 2, 4), count: 1, right: false))
+        eq("click \"发送\"", .click(.text("发送"), count: 1, right: false)); eq("use \"向日葵\" 草地:3:1", .use(.text("向日葵"), .cell("草地", 3, 1)))
+        eq("click \"详情\" near \"云帆 P27K\"", .click(.beside("详情", "云帆 P27K"), count: 1, right: false)); eq("click \"详情\"（标价 2199 元）", .click(.beside("详情", "标价2199元"), count: 1, right: false)); eq("click \"加入\" near \"A\" 2", .click(.beside("加入", "A"), count: 2, right: false))
+        eq("remember \"以后默认用电脑版 QQ\"", .remember("以后默认用电脑版 QQ")); eq("interrupt", .interrupt)
+        for (g, w) in [("你好，现在你帮我打开 Chrome，然后帮我玩一局植物大战僵尸", "玩一局植物大战僵尸"), ("帮我打开 QQ", "打开 QQ"), ("你现在帮我打开 QQ，然后给小明发送你好", "给小明发送你好"), ("你现在先去打开 http://127.0.0.1:18080/gate.html 点一下刷新按钮", "打开网页")] { t(Agent.title(g).hasPrefix(w), "任务名 \(g) → \(Agent.title(g))") }
+        t(Habits.asked("以后默认使用电脑版的 QQ") && Habits.asked("记住，发消息用 QQ") && !Habits.asked("帮我打开 QQ"), "要亲口说了才记")
+        eq("place left", .place("left", nil)); eq("place full 屏2", .place("full", 2)); eq("front", .front)
+        eq("done \"好了\"", .done("好了")); eq("hold d 600", .hold("d", 600))
+        for s in ["click", "click 5200 3", "fly #3", "type \"abc", "key foo+x", "path 1 2 3", "set 7 \"x\""] { n += 1; if case .bad = Parser.parse(s) {} else { bad += 1; print("✗ 应当拒绝 \(s)") } }
+        t((String(repeating: "长", count: 80) + " 157.3万 2001 14:13").ends(60).hasSuffix("157.3万 2001 14:13") && String(repeating: "长", count: 80).ends(60).count <= 61 && "短".ends(60) == "短", "长标题保留尾巴上的数字")
+        // Every app can be seen unless it was switched off.
+        t(Prefs.hidden.isEmpty || !Prefs.headless, "默认一个都不关")
+        do {
+            let was = Prefs.hidden; Prefs.hidden = ["com.tencent.qq"]; defer { Prefs.hidden = was }
+            t(Prefs.isHidden("com.tencent.qq") && Prefs.isHidden("com.tencent.QQ.helper") && !Prefs.isHidden("com.tencent.qqmusic") && !Prefs.isHidden(Optional<String>.none), "只关掉指定的那个")
+        }
+        for n in ["买入", "确认卖出", "市价买入", "平仓", "Buy now"] { t(Safety.label(n, role: "button", app: "Safari") == .refuse("买卖下单和转账请你自己点"), "不替人下单 \(n)") }
+        for (n, r) in [("买盘", "button"), ("巴菲特买入苹果", "link"), ("买入", "tab"), ("交易", "tab"), ("历史订单", "button")] { t(Safety.label(n, role: r, app: "Safari") == .ok, "看行情不用问 \(n)") }
+        if let m = Apps.installed().first(where: { Safety.isMoney($0.name) })?.name {
+            for n in ["撤单", "提交", "出金"] { t(Safety.label(n, role: "button", app: m) == .refuse("买卖下单和转账请你自己点"), "\(m) 里不碰 \(n)") }
+            t(Safety.label("确认", role: "button", app: m) != .ok && Safety.label("5 日", role: "button", app: m) == .ok && Safety.label("历史订单", role: "tab", app: m) == .ok && Safety.enter(Safety.Scene(app: m)) != .ok, "\(m) 里先问再确认，看图表不用问")
+        }
+        t(Models.address("https://a.example") == "https://a.example/v1" && Models.address("a.example/v1/chat/completions/") == "https://a.example/v1" && Models.address("http://a.example") == nil && Models.address("http://127.0.0.1:9/v1") != nil && Models.address("  ") == nil, "模型地址")
+        t(Models.match("Demo 1.2 Vision", ["demo-1.2", "demo-1.2-vision-mini", "demo-1.2-vision"]) == "demo-1.2-vision" && Models.match("甲", ["乙"]) == nil, "按名字找模型")
+        t(!Safety.isMoney("Safari") && !Safety.isMoney("计算器"), "普通应用不受影响")
+        // Nothing leaves without a command.
+        do {
+            let w = Wall()
+            t(!w.lets(.command) && !w.lets(.weigh) && w.held == 2, "没有指令就不发")
+            w.heard(); t(w.lets(.weigh) && !w.lets(.command), "刚说完话只能问是不是对它说的")
+            w.command(true); t(w.lets(.command) && w.lets(.weigh), "有指令才放行"); w.command(false, now: -200_000); t(!w.lets(.command), "做完就关上")
+            for i in 0..<4 { t(!w.chatting(now: Double(i) * 5000), "还没聊起来"); w.verdict(false, now: Double(i) * 5000) }
+            t(w.chatting(now: 20_000) && w.chatting(now: 70_000) && w.chatting(now: 125_000), "一直在聊就不再问"); t(!w.chatting(now: 200_000), "安静一分钟后重新开始")
+            for _ in 0..<4 { w.verdict(false, now: 300_000) }; w.command(true); w.command(false, now: 300_500); for _ in 0..<4 { w.verdict(false, now: 301_000) }; t(!w.chatting(now: 302_000) && w.chatting(now: 300_500 + 90_600 - 40_000) == false, "刚做完时还听")
+            for _ in 0..<4 { w.verdict(false, now: 400_000) }; t(w.chatting(now: 401_000), "过了一会儿又在聊"); w.question(); for _ in 0..<4 { w.verdict(false, now: 402_000) }; t(!w.chatting(now: 403_000), "等回答时都听")
+            let quiet = Date(timeIntervalSince1970: 1_797_897_600 + 20 * 3600), busy = Date(timeIntervalSince1970: 1_797_897_600 + 7 * 3600)
+            t(!Meter.busyHour(quiet) && Meter.busyHour(busy) && abs(Meter.cost(fresh: 1_000_000, cached: 0, out: 0, at: quiet) - 0.15 * Meter.yuan) < 0.001 && abs(Meter.cost(fresh: 0, cached: 1_000_000, out: 1_000_000, at: busy) - 1.206 * Meter.yuan) < 0.001, "价钱")
+            let g = AX.gather(tabs: [(1, "首页", false), (2, "小字", false), (3, "小字", false), (4, "闲鱼", true)])
+            t(g == "[标签页] 共 4 个，click #编号 切换：当前 #4 闲鱼｜#1 首页｜#2 小字（同名 2 个）", "标签页写成一行")
+            var m = Markup(); let k = m.feed("<｜｜DSML｜｜ invoke name=\"key cmd+l</｜｜DSML｜｜ parameter>") + m.finish(); t(k == ["key cmd+l"], "写错位置的标记")
+        }
+        // Sure, unsure, refused: three different things.
+        t(Placement.read(took: true, placed: true, freed: true) == .done && Placement.read(took: true, placed: false, freed: true) == .unsure && Placement.read(took: true, placed: true, freed: false) == .refused && Placement.read(took: false, placed: false, freed: false) == .unavailable && !Placement.unsure.text.contains("成功"), "放没放成分清楚")
+        // Reflexes: any condition with any action, as the model writes them.
+        do {
+            for l in ["reflex \"接\" when see \"球\" below 700 do click it", "reflex \"拍\" when see \"鸟\" below \"口\" +30 do key space", "reflex \"跳\" when change 230 600 90 120 rest 300 do key space", "reflex \"关\" when text \"稍后 do 再说\" once do click \"稍后再说\"", "reflex \"买\" when number 30 90 80 40 >= 100 and like \"卡\" do click \"卡\"; click 500 400", "reflex \"翻\" when every 3000 do scroll down 5", "reflex \"躲\" when still 0 0 100 100 900 and gone \"x\" in 0 0 500 500 do hold left right 200"] {
+                let r = Nerve.parse(l); t(r.0 != nil, "反射能读懂：\(l) \(r.1)"); if case .command(.reflex) = Parser.parse(l) {} else { t(false, "当成命令：\(l)") }
+            }
+            for l in ["reflex \"a\" do click it", "reflex \"a\" when see do click it", "reflex \"a\" when wind 3 do key space", "reflex \"a\" when change 1 2 do key a"] { t(Nerve.parse(l).0 == nil, "写错的要拒绝：\(l)") }
+            t(Nerve.fill("click it 0 -40", CGPoint(x: 0.5, y: 0.3)) == "click 500 260" && Nerve.fill("key space", nil) == "key space" && Nerve.fill("click it", nil) == nil && Nerve.fill("click \"it\"", nil) == "click \"it\"", "it 换成看到的位置")
+            func pic(_ bx: Int, _ by: Int, dot: Bool = true) -> Reflex.Small { var p = [UInt8](repeating: 50, count: 320 * 240 * 3); if dot { for y in -6...6 { for x in -6...6 { let i = ((by + y) * 320 + bx + x) * 3, d = x * x + y * y; if d <= 36 { p[i] = d < 9 ? 250 : 230; p[i + 1] = d < 9 ? 250 : 40; p[i + 2] = 40 } } } }; return .init(w: 320, h: 240, px: p) }
+            let a = pic(100, 60), sh = ["球": Nerve.Shape(px: Reflex.cut(a, 100, 60, 7, "球")!, home: CGPoint(x: 100 / 320.0, y: 60 / 240.0))]
+            func see(_ l: String, _ now: Reflex.Small, base: Reflex.Small? = nil, words: [Effects.Word] = [], last: Double = 0) -> (Bool, [CGPoint]) { Nerve.parse(l).0!.holds(.init(now: now, at: 5000, base: base, past: [], shapes: sh, words: words, last: last)) }
+            let low = pic(200, 180), hit = see("reflex \"接\" when see \"球\" below 700 do click it", low)
+            t(hit.0 && abs(hit.1[0].x - 200 / 320.0) < 0.01 && abs(hit.1[0].y - 0.75) < 0.01, "看见并知道在哪：\(hit.1)")
+            t(!see("reflex \"接\" when see \"球\" below 700 do click it", a).0 && see("reflex \"接\" when see \"球\" in 200 100 300 300 do click it", a).0 && !see("reflex \"接\" when see \"球\" in 500 500 400 400 do click it", a).0, "位置条件")
+            t(see("reflex \"没\" when gone \"球\" do key a", pic(0, 0, dot: false)).0 && !see("reflex \"没\" when gone \"球\" do key a", a).0 && see("reflex \"亮\" when like \"球\" do key a", a).0 && !see("reflex \"亮\" when like \"球\" do key a", low).0, "不见了、和原来一样")
+            t(see("reflex \"变\" when change 580 700 90 100 do key a", low, base: a).0 && !see("reflex \"变\" when change 0 0 100 100 do key a", low, base: a).0, "一块地方变了")
+            let ws = [Effects.Word(text: "金币 120", x: 60, y: 100), Effects.Word(text: "点击继续", x: 500, y: 800)]
+            t(see("reflex \"买\" when number 20 80 90 50 >= 100 do key a", a, words: ws).0 && !see("reflex \"买\" when number 20 80 90 50 >= 200 do key a", a, words: ws).0 && see("reflex \"继\" when text \"点击继续\" do click it", a, words: ws).1.first == CGPoint(x: 0.5, y: 0.8), "读数字和字")
+            t(see("reflex \"时\" when every 3000 do key a", a, last: 1000).0 && !see("reflex \"时\" when every 3000 do key a", a, last: 3000).0, "每隔一段时间")
+        }
+        // Paper and pencil.
+        do {
+            var m = Markup(), o: [String] = []; for l in ["see \"x\"", "```js", "const a = [1,", "2];", "print(a.length)", "```", "click #1"] { o += m.feed(l) }
+            t(o.count == 3 && o[0] == "see \"x\"" && o[2] == "click #1", "一段代码算一条命令")
+            var w = Markup(), y: [String] = []; for l in ["```js", "keep \"到结束\"", "key left", "```"] { y += w.feed(l) }; t(y == ["keep \"到结束\"", "key left"], "包在代码里的命令还是命令：\(y)")
+            t(Markup.plain(o[1]) == "```js\nconst a = [1,\n2];\nprint(a.length)\n```" && Markup.plain("key left") == "key left", "代码在上文里还是原样")
+            t(Agent.asTyped("Hello", "hello") == "hello" && Agent.asTyped("前面 Hello world", "hello") == "前面 hello world" && Agent.asTyped("he said “hi”", "said \"hi\"") == "he said \"hi\"" && Agent.asTyped("hello", "hello") == nil && Agent.asTyped("别的", "hello") == nil, "系统改了大小写和引号要改回来")
+            var h = Markup(), z: [String] = []; for l in ["```js \"走\" when still 0 0 500 500 300 rest 400", "act('key left')", "```"] { z += h.feed(l) }
+            let (nv, bad) = Nerve.parse(z.first ?? ""); t(nv?.name == "走" && nv?.rest == 400 && nv?.acts.count == 1 && nv?.acts.first?.hasPrefix("js ") == true, "带条件的代码是反射：\(bad)")
+            let p8 = { (r: UInt8, g: UInt8, b: UInt8) in Array(repeating: [r, g, b], count: 64).flatMap { $0 } }
+            t(Board.name(p8(250, 250, 250)) == "白" && Board.name(p8(153, 153, 153)) == "灰" && Board.name(p8(220, 40, 30)) == "红" && Board.name(p8(30, 90, 220)) == "蓝" && !Board.same(p8(250, 250, 250), p8(153, 153, 153)) && Board.same(p8(250, 250, 250), p8(246, 247, 246)), "格子的颜色认得准")
+; if case .command(.js(let c)) = Parser.parse(o[1]) { t(c.contains("const a = [1,\n2];"), "代码原样传到") } else { t(false, "js 解析") }
+        }
+        // Hands: everything a person does with a mouse and a keyboard.
+        for (l, w) in [("middle #3", Command.tap(.elem(3), button: 2, count: 1, ms: 24)), ("long 500 400 900", .tap(.at(500, 400), button: 0, count: 1, ms: 900)), ("move \"文件\"", .hover(.text("文件"), 350)), ("click #3 with cmd+shift", .with("cmd+shift", .click(.elem(3), count: 1, right: false))), ("drag #1 to #2 with opt", .with("opt", .drag(.elem(1), .elem(2)))), ("hold w shift 600", .together(["w", "shift"], 600)), ("down w", .press(["w"])), ("up", .release([])), ("up w", .release(["w"])), ("down mouse 100 200", .grab(.at(100, 200))), ("up mouse 300 200", .letGo(.at(300, 200))), ("reflex off \"a\"", .unreflex("a")), ("reflex off", .unreflex(nil)), ("shape \"球\" 500 300 40", .shape("球", .at(500, 300), 40)), ("type \"come with me\"", .type("come with me"))] { t(Parser.parse(l) == .command(w), "手的动作「\(l)」→ \(Parser.parse(l))") }
+        do { let l = Input.Lease(); t(l.valid, "有效"); l.revoke(); t(!l.valid && Input.$lease.withValue(l) { !Input.allowed } && Input.allowed, "收回之后不再动手") }
+        // What an action did, told from the picture alone.
+        do {
+            func pic(_ f: (Int, Int) -> UInt8) -> Reflex.Small { var p = [UInt8](repeating: 0, count: 320 * 240 * 3); for y in 0..<240 { for x in 0..<320 { let v = f(x, y), i = (y * 320 + x) * 3; p[i] = v; p[i + 1] = v; p[i + 2] = v } }; return .init(w: 320, h: 240, px: p) }
+            let a = pic { _, _ in 60 }, b = pic { x, y in (40..<72).contains(x) && (40..<72).contains(y) ? 200 : 60 }, c = pic { x, y in y < 200 ? 180 : 60 }
+            t(Effects.say(a, a, busy: []) == "画面没有任何变化" && Effects.say(a, b, busy: []).contains("(175,233)") && Effects.say(a, c, busy: []) == "整个画面都变了", "变化在哪：\(Effects.say(a, b, busy: []))")
+            t(Effects.say(a, b, busy: Effects.changed(a, b)).contains("没有别的变化"), "本来就在动的不算")
+            typealias W = Effects.Word
+            let n = Effects.news([W(text: "Score 12", x: 100, y: 50), W(text: "你的回合", x: 500, y: 900)], [W(text: "Score 16", x: 102, y: 50), W(text: "Game over", x: 500, y: 500)])
+            t(n.contains("「Score 12」变成「Score 16」") && n.contains("出现「Game over」") && n.contains("「你的回合」不见了"), "字的变化：\(n)")
+        }
+        // The board is aligned to the lines in the picture, however roughly it was described.
+        do {
+            func lawn(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ rows: Int, _ cols: Int, flat: Bool = false) -> Reflex.Small {
+                let w = 334, h = 250; var px = [UInt8](repeating: 90, count: w * h * 3)
+                for y in 0..<h { for x in 0..<w {
+                    let fx = (Double(x) / Double(w) * 1000 - x0) / (x1 - x0), fy = (Double(y) / Double(h) * 1000 - y0) / (y1 - y0), i = (y * w + x) * 3
+                    guard fx >= 0, fx < 1, fy >= 0, fy < 1, !flat else { continue }
+                    let odd = (Int(fx * Double(cols)) + Int(fy * Double(rows))) % 2 == 0
+                    (px[i], px[i + 1], px[i + 2]) = odd ? (98, 178, 66) : (80, 158, 50)
+                } }
+                return Reflex.Small(w: w, h: h, px: px)
+            }
+            let true_ = [128.0, 203, 940, 982], s = lawn(128, 203, 940, 982, 5, 9)
+            for said in [[128.0, 200, 940, 900], [140, 215, 930, 960], [128, 205, 940, 985], [118, 190, 955, 1000]] {
+                let f = Reflex.fit(s, rows: 5, cols: 9, box: said); t(f.map { zip($0, true_).allSatisfy { abs($0.0 - $0.1) < 7 } } ?? false, "棋盘对准 \(said) → \(f?.map { Int($0) } ?? [])")
+            }
+            t(Reflex.fit(lawn(0, 0, 1000, 1000, 5, 9, flat: true), rows: 5, cols: 9, box: [128, 200, 940, 900]) == nil, "没有格线就不动")
+        }
+        // Going round in circles: the very pattern seen in a real game, one step that works and one that never does, for 90 seconds.
+        do {
+            let card = CGPoint(x: 0.435, y: 0.48), place = CGPoint(x: 0.6, y: 0.7), other = CGPoint(x: 0.6, y: 0.5)
+            var r = Rut(), clicks = 0, at = 0.0, warned = 0.0
+            while at < 90_000 {
+                r.note(card, worked: true, now: at); at += 1100
+                let p = CGPoint(x: place.x, y: place.y + (Int(at / 1100) % 4 == 1 ? 0.02 : 0))
+                if r.blocked(p, now: at) == nil { clicks += 1; r.note(p, worked: false, now: at) }
+                if warned == 0, r.warning(now: at) != nil { warned = at }
+                at += 1100
+            }
+            t(clicks <= 7, "放不下的位置 90 秒里只点了 \(clicks) 次"); t(warned > 0 && warned < 8000, "\(Int(warned)) 毫秒时提醒")
+            t(r.warning(now: at)?.contains("(435, 480)") == true && r.warning(now: at)?.contains("前一步有反应不代表") == true, "说清是哪两步")
+            t(r.idle(card, now: at) && r.blocked(other, now: at) == nil && r.blocked(card, now: at) == nil, "别的位置照常能点")
+            r.note(place, worked: true, now: at); t(r.blocked(place, now: at) == nil && r.warning(now: at) == nil, "一旦成功就不再拦")
+            var kept = Rut(); kept.note(card, worked: true, now: 0); for k in 1...4 { kept.note(card, worked: false, now: Double(k) * 900) }
+            t(kept.blocked(card, now: 3700) == nil && kept.warning(now: 3700) == nil && kept.proven(card) && kept.placing(place, now: 3700), "已经选中的卡片不算打转")
+            var few = Rut(); few.note(place, worked: false, now: 0); few.note(place, worked: false, now: 1000); t(few.blocked(place, now: 1100) == nil && few.warning(now: 1100) == nil, "两次没反应还允许再试")
+            t(Rut.rest(3) == 6000 && Rut.rest(5) == 24_000 && Rut.rest(12) == 45_000, "越试歇得越久，最多 45 秒")
+        }
+        // Moving things are found again, cut free of their background.
+        do {
+            func frame(_ bx: Double, _ by: Double) -> Reflex.Small {
+                var px = [UInt8](repeating: 0, count: 200 * 130 * 3)
+                for y in 0..<130 { for x in 0..<200 {
+                    let i = (y * 200 + x) * 3, back = (x / 9 + y / 7) % 3 == 0
+                    var c = back ? (60, 70, 80) : (36, 40, 48)
+                    let d = hypot(Double(x) - bx, Double(y) - by); if d <= 6 { c = d < 2 ? (250, 250, 250) : (240, 60, 50) }
+                    (px[i], px[i + 1], px[i + 2]) = (UInt8(c.0), UInt8(c.1), UInt8(c.2))
+                } }
+                return Reflex.Small(w: 200, h: 130, px: px)
+            }
+            let a = frame(50, 60)
+            for (x, y) in [(120.0, 40.0), (57.0, 62.0), (54.0, 60.0), (190.0, 120.0)] {
+                let b = frame(x, y), k = Chase.pick(a, b, at: 52, 61), f = k.flatMap { k in Chase.find(k.look, in: b, near: k.at).map { p in let o = Chase.offset(asked: .init(x: 50.5, y: 60.5), k.at, p); return Chase.Spot(x: p.x + o.x, y: p.y + o.y) } }
+                t(f.map { hypot($0.x - x, $0.y - y) < 2 } ?? false, "动的东西找回来 \(x),\(y) → \(f.map { "\($0.x),\($0.y)" } ?? "没找到")")
+            }
+            t(Chase.pick(a, a, at: 52, 61) == nil, "没动就不追")
+            let v = Chase.speed([(0, .init(x: 10, y: 10)), (33, .init(x: 13.3, y: 10)), (66, .init(x: 16.6, y: 10))]); t(abs(v.x - 0.1) < 0.005 && abs(v.y) < 0.001, "速度")
+        }
+        // Tool-call markup is put back into plain commands.
+        do {
+            func plain(_ s: String) -> [String] { var m = Markup(), o: [String] = []; for l in s.components(separatedBy: "\n") { o += m.feed(l) }; return (o + m.finish()).filter { !$0.isEmpty } }
+            t(plain("<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"memo\">\n\"棋盘 4x4\"\n</｜｜DSML｜｜ parameter>") == ["memo \"棋盘 4x4\""] && plain("<｜｜DSML｜｜ invoke name=\"memo\" string=\"true\">分数 28。用左、下</｜｜DSML｜｜ invoke>") == ["memo \"分数 28。用左、下\""], "内容直接写在调用里：\(plain("<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"memo\">\n\"棋盘 4x4\"\n</｜｜DSML｜｜ parameter>"))")
+            t(plain("<invoke name=\"scroll\">\n<parameter name=\"direction\">up</parameter>\n<parameter name=\"amount\">3</parameter>\n</invoke>") == ["scroll up 3"], "工具标记")
+            t(plain("<｜｜DSML｜｜ parameter name=\"command\">scroll down 3") == ["scroll down 3"], "半截标记")
+            t(plain("look</｜｜DSML｜｜ parameter>") == ["look"], "尾巴上的标记")
+            t(plain("<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"bash\">\n<｜DSML｜parameter name=\"command\">click #3\nlook</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>") == ["click #3", "look"], "包着几条指令")
+            t(plain("<invoke name=\"set\"><parameter name=\"id\">#7</parameter><parameter name=\"text\">你 \"好\"</parameter></invoke>") == ["set #7 \"你 \\\"好\\\"\""], "带引号的内容")
+            t(plain("click \"a<b\"\nlook") == ["click \"a<b\"", "look"] && plain("type \"<div>\"") == ["type \"<div>\""], "正常内容不受影响")
+            let e = AX.entries(["#1 button \"搜索\" @1,2", "──", "  文字 \"27\" @1,2", "#2 link \"幸福\" @1,2", "#3 link \"幸福 / Happy\" @1,2", "  文字 \"9.1\" @1,2", "──", "  文字 \"28\" @1,2", "#4 link \"龙猫\" @1,2", "  文字 \"9.2\" @1,2", "── 列表到此", "#5 link \"后页>\" @1,2"])
+            t(e == ["搜索", "27｜幸福 / Happy｜9.1", "28｜龙猫｜9.2", "后页>"], "一条一行")
+            t(AX.proof("第28名：幸福，评分9.1", e) == ["27｜幸福 / Happy｜9.1"] && AX.proof("第28名：龙猫 9.2", e) == ["28｜龙猫｜9.2"] && AX.proof("分数是 9.2", e).isEmpty, "笔记旁的画面原文")
+            t(AX.strays("第28名：当幸福来敲门，9.1分", ["当幸福来敲门｜2006 / 美国｜9.1｜1718062人评价"]) == ["28"] && AX.strays("第53名：大闹天宫，9.4分", ["53｜大闹天宫｜9.4"]).isEmpty && AX.strays("戴尔 ¥1,817.47", ["戴尔｜¥｜1817.47"]).isEmpty, "原文里没有的数字")
+            let page = ["返回列表", "云帆 P27K", "标价 ¥2199", "优惠券：无", "分辨率 4K", "刷新率 60Hz", "有货"], pr = AX.proof("云帆 P27K：标价2199，无券，4K，60Hz → 券后2199", page)
+            t(pr.count == 1 && pr[0].contains("标价 ¥2199") && pr[0].contains("4K") && pr[0].contains("60Hz") && AX.strays("云帆 P27K 券后 1999", pr).isEmpty, "详情页的原文")
+            t(AX.proof("第28名：龙猫，9.2分（豆瓣第2页）", ["豆瓣", "28｜龙猫  / となりのトトロ  / 邻居托托罗｜9.2"]) == ["28｜龙猫  / となりのトトロ  / 邻居托托罗｜9.2"], "片名后多空格也认得")
+        }
+        // Entries of a list are kept apart; ordinary sections of a page are not.
+        do {
+            let page = CGRect(x: 0, y: 0, width: 1000, height: 600), rows = ["27", "幸福", "9.1", "28", "龙猫", "9.2"]
+            func card(_ k: Int, _ y: CGFloat, _ h: CGFloat = 170, _ w: CGFloat = 600) -> (Int, CGRect) { (k, CGRect(x: 0, y: y, width: w, height: h)) }
+            var a = AX.Shelf(total: 25); a.frames = Dictionary(uniqueKeysWithValues: [card(1, 100), card(2, 280)]); a.lines = [1: [0, 1, 2], 2: [3, 4, 5]]
+            t(AX.divide(rows, [a], screen: page) == ["──", "27", "幸福", "9.1", "──", "28", "龙猫", "9.2"], "两条分开")
+            var b = a; b.frames[2] = card(2, 500).1; t(AX.divide(rows, [b], screen: page)[4].contains("没露全"), "没露全要说明")
+            var flat = AX.Shelf(total: 9); let words = (0..<9).map { "第\($0 / 3)张\($0 % 3)" }
+            for k in 0..<9 { flat.lines[k] = [k]; flat.frames[k] = CGRect(x: 20 + CGFloat(k / 3) * 240, y: [100, 220, 260][k % 3], width: [200, 190, 120][k % 3], height: [110, 30, 16][k % 3]) }
+            t(AX.divide(words, [flat], screen: page).filter { $0.hasPrefix("──") }.count == 3 && AX.divide(words, [flat], screen: page)[4].hasPrefix("──"), "拆散的卡片按位置分开")
+            for k in 0..<9 { flat.frames[k] = CGRect(x: 20, y: 60 + CGFloat(k) * 40, width: 300, height: 30) }; t(AX.divide(words, [flat], screen: page) == words, "一竖排普通内容不分")
+            var c = a; c.frames = Dictionary(uniqueKeysWithValues: [card(1, 0, 30), card(2, 30, 2000)]); t(AX.divide(rows, [c], screen: page) == rows, "页眉和正文不算列表")
+            var d = a; d.lines = [1: [0], 2: [1], 3: [2]]; t(AX.divide(rows, [d], screen: page) == rows, "一行一个的菜单不加分隔")
+            var r = AX.Shelf(total: 3); r.frames = [0: CGRect(x: 0, y: 0, width: 1000, height: 200), 1: CGRect(x: 0, y: 200, width: 1000, height: 200)]; r.lines = [0: [0, 1, 2], 1: [3, 4, 5]]
+            var e = AX.Shelf(total: 3, up: [0]); e.frames = [0: CGRect(x: 0, y: 0, width: 200, height: 190), 1: CGRect(x: 200, y: 0, width: 200, height: 190)]; e.lines = [0: [0], 1: [1, 2]]
+            e.lines = [0: [0, 1], 1: [2, 2]]; var g = AX.Shelf(total: 3, up: [0]); g.frames = e.frames; g.lines = [0: [3, 3], 1: [4, 5]]
+            t(AX.divide(rows, [r, e, g], screen: page).filter { $0.hasPrefix("──") }.count == 4, "成行的卡片按卡片分")
+        }
+        for s in ["", "```", "<think>", "// x"] { n += 1; if Parser.parse(s) != .blank { bad += 1; print("✗ 应当忽略 \(s)") } }
+
+        // Slips into pixels, on one axis or both, are put right.
+        Parser.size = CGSize(width: 1586, height: 1041)
+        if case .command(.grid(_, _, _, let b)) = Parser.parse("grid 草地 5 9 80 232 1535 985") { t(abs(b[0] - 50) < 1 && b[1] == 232 && abs(b[2] - 968) < 1 && b[3] == 985, "单轴像素换算 \(b)") } else { t(false, "grid 像素坐标") }
+        if case .command(.click(.at(let x, let y), _, _)) = Parser.parse("click 1200 300") { t(abs(x - 756.6) < 1 && y == 300, "点击像素换算") } else { t(false, "click 像素坐标") }
+        // Under 1000 pixels tall, a slip in height cannot be seen, so nothing is guessed.
+        Parser.size = CGSize(width: 1352, height: 887)
+        for x in ["grid 草地 5 9 152 218 1278 800", "click 1200 300", "path 100 200 1100 300", "use 1200 300 400 500"] { if case .bad(let w) = Parser.parse(x) { t(w.contains("像素"), "要说明是像素 \(x)") } else { t(false, "像素坐标要退回 \(x)") } }
+        eq("click 990 880", .click(.at(990, 880), count: 1, right: false)); eq("scroll 500 500 down 3", .scroll(.at(500, 500), dx: 0, dy: -270))
+        // Plain commands need no model; anything with more to it does.
+        func q(_ x: String, _ app: String = "Safari") -> [Command]? { Quick.parse(x, app: app) }
+        t(q("帮我打开计算器") == [.open("Calculator")] || q("帮我打开计算器") == [.open("计算器")], "打开应用 \(String(describing: q("帮我打开计算器")))")
+        t(q("你现在打开一下 Safari 吧") != nil && q("打开 Croom") != nil, "口语打开应用")
+        for x in ["打开那个文件", "打开微信找到小王", "打开设置里的蓝牙", "打开 QQ，然后发消息", "打开完全不存在的应用", "往下滚到第 57 期", "刷新一下数据再看", "返回之前那个页面"] { t(q(x) == nil, "要交给模型 \(x) → \(String(describing: q(x)))") }
+        t(q("往下滚") == [.scroll(nil, dx: 0, dy: -540)] && q("继续往下滚一点吧") == [.scroll(nil, dx: 0, dy: -270)] && q("向上翻一页") == [.scroll(nil, dx: 0, dy: 810)], "滚动")
+        t(q("返回") == [.key(["cmd+["])] && q("返回", "计算器") == nil && q("刷新页面") == [.key(["cmd+r"])], "浏览器快捷键只在浏览器里用")
+        t(q("切到下一个标签页") == [.key(["ctrl+tab"])] && q("下一个标签页", "计算器") == nil, "标签页")
+        t(Quick.again("再来一点", (0, -540, nowMs() - 3000)) == [.scroll(nil, dx: 0, dy: -270)] && Quick.again("过头了", (0, -540, nowMs() - 3000)) == [.scroll(nil, dx: 0, dy: 270)] && Quick.again("再来一点", (0, -540, nowMs() - 60000)) == nil, "再来一点")
+        eq("zoom 600 700 300 200", .zoom([600, 700, 300, 200])); eq("zoom 900 900 300 300", .zoom([900, 900, 100, 100]))
+        t(q("打开油管") == [.open("https://www.youtube.com")] || q("打开油管") != nil, "打开网站")
+        // Other models' coordinate habits map onto the same internal form.
+        Parser.size = CGSize(width: 1500, height: 840)
+        Parser.space = .pixel; eq("click 750 420", .click(.at(500, 500), count: 1, right: false)); eq("path 0 0 1500 840", .path([[0, 0, 1000, 1000]]))
+        Parser.space = .unit; eq("click 0.5 0.25", .click(.at(500, 250), count: 1, right: false))
+        Parser.space = .milli
+        t(Space.pixel.encode(0.5, 0.5, Parser.size) == "750,420" && Space.milli.encode(0.5, 0.25, Parser.size) == "500,250", "坐标换算")
+        t(Brain.system(Profile(id: "x", name: "甲", base: "", model: "m", space: .pixel)).contains("像素位置") && !Brain.system(Profile(id: "x", name: "甲", base: "", model: "m", space: .pixel)).contains("DeepSeek"), "说明按模型改写")
+        func conf(_ v: Safety.Verdict) -> Bool { if case .confirm = v { return true }; return false }
+        func ref(_ v: Safety.Verdict) -> Bool { if case .refuse = v { return true }; return false }
+        t(Job.wantsResume("继续刚才的任务") && Job.wantsResume("继续") && !Job.wantsResume("继续往下滚动"), "续做口令")
+        t(conf(Safety.label("发送", role: "button", app: "QQ")), "发送要确认")
+        t(conf(Safety.label("Delete", role: "button", app: "Finder")), "Delete 要确认")
+        t(ref(Safety.label("立即支付", role: "button", app: "Safari")), "支付要拒绝")
+        t(Safety.label("保存", role: "button", app: "备忘录") == .ok, "保存放行")
+        t(conf(Safety.label("退出 QQ", role: "menuitem", app: "QQ")), "退出应用要确认"); t(Safety.label("退出全屏", role: "menuitem", app: "Safari") == .ok, "退出全屏放行")
+        t(Safety.label("关闭", role: "button", app: "备忘录") == .ok, "关闭放行")
+        t(Safety.label("Postcards", role: "button", app: "x") == .ok, "整词匹配")
+        t(Safety.label("今天发送了三封邮件给你", role: "row", app: "Mail") == .ok, "列表行放行")
+        t(conf(Safety.label("屏幕录制", role: "switch", app: "系统设置")), "系统开关要确认")
+        func ret(_ app: String, _ host: String = "", _ role: String = "textarea", _ about: String = "", _ draft: String? = "你好", _ button: String = "") -> Safety.Verdict { Safety.enter(.init(app: app, host: host, role: role, about: about, draft: draft, button: button)) }
+        t(conf(ret("微信")) && conf(ret("微信", "", "textarea", "", nil)) && conf(ret("微信", "", "textarea", "", "")), "聊天里回车都要确认，读不到草稿也要")
+        t(ret("微信", "", "search", "", "张三") == .ok && ret("QQ", "", "field", "搜索", "张三") == .ok, "聊天里的搜索框放行")
+        t(conf(ret("Google Chrome", "web.whatsapp.com")) && conf(ret("Safari", "x.com")) && conf(ret("Safari", "mail.google.com", "field")), "网页版聊天要确认")
+        t(ret("Google Chrome", "www.youtube.com", "field", "Search") == .ok && ret("Google Chrome", "www.google.com") == .ok && ret("Safari", "chatgpt.com") == .ok && ret("Safari", "shop.example.com", "field") == .ok, "搜索放行")
+        t(conf(ret("Safari", "forum.example.com")), "陌生网页的多行输入要确认")
+        t(conf(ret("终端")) && conf(ret("Code", "", "textarea", "Terminal 1, zsh")) && ret("Code", "", "textarea", "main.swift") == .ok, "终端回车要确认")
+        t(conf(ret("Finder", "", "", "", nil, "删除")) && ret("Finder", "", "", "", nil, "好") == .ok, "默认按钮有风险要确认")
+        t(conf(Safety.key(Input.chord("cmd+return")!, .init(app: "Safari", host: "forum.example.com", role: "field", draft: "a"))), "cmd+回车要确认")
+        t(conf(Safety.key(Input.chord("space")!, .init(app: "Safari", role: "button", about: "删除"))), "空格按下有风险的按钮要确认")
+        t(conf(Safety.label("Permanently delete this project and all of its data", role: "button", app: "Safari")) && conf(Safety.label("永久删除这个项目以及里面的所有数据，此操作不能撤销，请谨慎", role: "link", app: "Safari")), "长按钮要确认")
+        t(Safety.label("How to delete a file on Mac without emptying the Trash", role: "link", app: "Safari") == .ok, "长标题链接放行")
+        for x in ["支付", "Pay $25", "Pay now", "去支付", "确认并支付 25 元", "Confirm and pay"] { t(ref(Safety.label(x, role: "button", app: "Safari")), "付款要拒绝 \(x)") }
+        t(Safety.label("支付设置", role: "button", app: "Safari") != .refuse("付款和转账请你自己点"), "支付设置不是付款")
+        t(Safety.risk(in: "给小王发个微信") != nil && Safety.risk(in: "打开网易云音乐") == nil, "口语里的发消息")
+        t(Safety.risk(in: "打开点赞最多的那篇，只看，不要点赞收藏评论") == nil && Safety.risk(in: "别发给小王，发给小李") != nil && Safety.risk(in: "不要删除，直接发布") != nil && Safety.risk(in: "不要评论，帮我回复他") != nil, "说了不要的不算要求")
+        func seek(_ g: String, _ d: String?, _ about: String = "cmc数学竞赛奖", _ app: String = "Safari", _ b: String = "") -> Safety.Verdict { Safety.enter(.init(app: app, host: "www.xiaohongshu.com", role: "textarea", about: about, draft: d, button: b, goal: g)) }
+        t(seek("在小红书搜 通勤背包推荐，打开第一篇", "通勤背包推荐") == .ok && seek("在小红书搜 通勤背包推荐", "通勤背包推荐", "说点什么...") != .ok && seek("评论 通勤背包推荐", "通勤背包推荐") != .ok && seek("在小红书搜 通勤背包推荐", "你好") != .ok && seek("在小红书搜 通勤背包推荐", nil) != .ok && seek("搜索小王", "小王", "", "微信") != .ok, "搜索不当成发送")
+        t(conf(Safety.link("https://evil.example/c?d=" + String(repeating: "x", count: 90), goal: "总结这个网页")) && Safety.link("https://www.youtube.com/results?search_query=" + String(repeating: "x", count: 90), goal: "") == .ok && Safety.link("https://item.example/1", goal: "") == .ok && Safety.link("https://www.goofish.com/search?q=%E6%98%BE%E7%A4%BA%E5%99%A8&sortField=create&sortValue=desc", goal: "") == .ok && Safety.link("https://search.shop.example/s?q=" + String(repeating: "x", count: 90), goal: "", here: "www.shop.example") == .ok && conf(Safety.link("https://evil.example/s?q=" + String(repeating: "x", count: 90), goal: "", here: "www.shop.example")) && Safety.isSignIn(["短信登录", "密码登录", "请输入验证码", "登录"]) && !Safety.isSignIn(["登录", "注册", "首页"]), "带走内容的网址要确认")
+        for x in ["帮我点击", "帮我打开", "接着点击", "帮我算一下"] { t(Talk.isDangling(x), "半句话 \(x)") }; t(!Talk.isDangling("帮我点击数字八"), "说完整了")
+        t(!Safety.isChat("QQ音乐") && Safety.isChat("QQ"), "QQ 音乐不是聊天")
+        t("打开，QQ 音乐！".folded == "打开qq音乐", "归一化")
+        t(Talk.clean("哦 ，现在你打开微信") == "现在你打开微信", "去掉口头语：\(Talk.clean("哦 ，现在你打开微信"))")
+        for s in ["我操", "哦 ，", "嗯嗯", "不错", "太牛逼了 ，", "哦 ，你你", "哦不错"] { t(Talk.isNoise(Talk.clean(s)), "应当忽略 \(s)") }
+        for s in ["好", "你好", "打开微信", "下一首", "继续"] { t(!Talk.isNoise(s), "不应忽略 \(s)") }
+        for s in ["现在你打开微信在微信。那个", "帮我", "你把", "我想要的"] { t(Talk.isDangling(s), "还没说完 \(s)") }
+        for s in ["打开微信", "搜索周杰伦的歌", "输入你好，先不要发送。", "把声音关掉", "把这个窗口关掉。", "打开系统设置，把深色模式打开。"] { t(!Talk.isDangling(s), "已说完 \(s)") }
+        for s in ["把打开", "把它拖到", "把这个发给"] { t(Talk.isDangling(s), "还没说完 \(s)") }
+        // Who said what, when the better text differs from the system's words that carry the times.
+        let part = Voice.share("打开 Chrome，等会儿吃饭吧", ["打开狗", "，等会", "儿吃饭吧"], [true, false, false])
+        t(part.filter(\.mine).map(\.s).joined().hasPrefix("打开 Chrome") && !part.filter(\.mine).map(\.s).joined().contains("吃饭"), "两个人的话分得开 \(part.map { ($0.s, $0.mine) })")
+        t(part.map(\.s).joined() == "打开 Chrome，等会儿吃饭吧", "一个字不丢")
+        t(Voice.share("你好", ["你", "好"], [true, false]).map(\.mine) == [true, false], "原文一样就照原样")
+        // Keys, with a make-believe keychain: what cannot be read is never overwritten or removed.
+        final class Box { var item: Data?, locked = false, full = false
+            func ask(_ op: String, _ d: Data?) -> (Int32, Data) {
+                switch op {
+                case "load": return locked ? (3, Data()) : item.map { (0, $0) } ?? (2, Data())
+                case "save": if locked { return (5, Data()) }; item = nil; if full { full = false; return (5, Data()) }; item = d; return (0, Data())
+                default: if !locked { item = nil }; return (0, Data())
+                }
+            }
+            var keys: [String: String]? { item.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } }
+        }
+        let both = try! JSONEncoder().encode(["deepseek": "aaa", "other": "bbb"])
+        do {
+            let b = Box(); b.item = both; b.locked = true; var v = Vault(ask: b.ask)
+            t(!v.save("ccc", for: "other") && b.item == both && v.trouble.contains("没有保存"), "钥匙串锁着：不保存，旧密钥还在")
+            t(!v.clear("other") && b.item == both && v.trouble.contains("没有删除"), "钥匙串锁着：不删除，两把都还在")
+            t(v.table() == nil, "没读出来不等于没有")
+            b.locked = false
+            t(v.save("ccc", for: "other") && b.keys == ["deepseek": "aaa", "other": "ccc"] && v.trouble.isEmpty, "解锁后再存：只换那一把")
+            t(v.clear("other") && b.keys == ["deepseek": "aaa"], "删一把，留一把")
+            t(v.clear("deepseek") && b.item == nil && v.known.isEmpty, "最后一把删掉就全空")
+        }
+        do {
+            let b = Box(); var v = Vault(ask: b.ask)
+            t(v.save("aaa", for: "deepseek") && b.keys == ["deepseek": "aaa"], "第一次存")
+            b.item = Data("sk-old".utf8); var w = Vault(ask: b.ask)
+            t(w.save("bbb", for: "other") && b.keys == ["deepseek": "sk-old", "other": "bbb"], "以前单独存的那把也留着")
+            b.item = Data("{\"deepseek\":\"aa".utf8); var x = Vault(ask: b.ask)
+            t(!x.save("bbb", for: "other") && b.item == Data("{\"deepseek\":\"aa".utf8), "内容坏了：不覆盖")
+            b.item = both; var y = Vault(ask: b.ask); _ = y.table(); b.full = true
+            t(!y.save("ccc", for: "other") && b.keys == ["deepseek": "aaa", "other": "bbb"], "存到一半失败：放回原来的")
+            b.locked = true; var z = Vault(ask: b.ask)
+            t(!z.clear("deepseek") && !b.item!.isEmpty, "锁着时删最后一把：如实说没删成")
+        }
+        let names = "Chrome\nSafari\nYouTube\nVS Code\n备忘录\n日历\n计算器"
+        t(Listener.recited("、YouTube、VS Code、备忘录、日历、计", names) && Listener.recited("chrome safari youtube vs code", names) && Listener.recited("打开 Safari、YouTube、VS Code、备忘录、", names), "背词表不算说话")
+        t(!Listener.recited("打开 Chrome，再打开备忘录、日历、计算器和 Safari", names) && !Listener.recited("打开 Safari", names) && !Listener.recited("先打开日历，然后打开计算器，再开 Chrome", names) && !Listener.recited("", names), "说到几个应用名照样算")
+        t(Tabs.plain("(12) 首页 - 哔哩哔哩") == "首页 - 哔哩哔哩" && Tabs.plain("第 3 名") == "第 3 名", "标签页名去掉未读数")
+        t(EarModel.standard.parts.count == 2 && EarModel.standard.parts.allSatisfy { $0.sum.count == 64 }, "识别模型的校验值齐全")
+        t(Talk.isCorrection("不对，改成左边") && !Talk.isCorrection("研发主群里面有很多人在讨论这个问题"), "改口判断")
+        let w = Hearing.common
+        for (a, b) in [("打开 YouTube搜索鸡魔的学习方法", "基模"), ("帮我调研一下鸡膜有哪些资料", "基模"), ("学习一些机模的方法", "基模"), ("找一模学习的东西", "基模"), ("帮我打开 Croom", "Chrome"), ("帮我打开 Crome", "Chrome"), ("在 crom里打开", "Chrome"), ("查询一下克鲁姆", "Chrome"), ("用 depseak总结", "DeepSeek"), ("这个Depsek模型", "DeepSeek")] { t(Hearing.hints(a, words: w).contains { $0.maybe == b }, "听写纠正 \(a) → \(Hearing.hints(a, words: w))") }
+        t(Hearing.apart("无边际", "无边记") == 0 && Hearing.apart("照片", "招牌") > 1, "读音距离")
+        t(Hearing.app("帮我打开无边际，画只猫")?.maybe == "无边记", "应用名按读音 \(String(describing: Hearing.app("帮我打开无边际，画只猫")))")
+        t(Hearing.app("帮我打开无边记") == nil && Hearing.app("这张招牌不错") == nil && Hearing.app("打开那个文件") == nil, "应用名不乱认")
+        t(Quick.parse("打开无边际", app: "") == Quick.parse("打开无边记", app: "") && Quick.parse("打开无边际", app: "") != nil, "听错的应用名直接打开")
+        t(Hotwords.terms("帮我找小明") == ["小明"] && Hotwords.terms("YouTube").contains("YouTube") && Hotwords.terms("这个东西").isEmpty && Hotwords.terms("搜索基础模型的课程").first == "基础模型", "取词 \(Hotwords.terms("小明")) \(Hotwords.terms("基础模型入门教程"))")
+        for a in ["打开 Chrome 搜索基模", "今天天气不错", "帮我写一封邮件给张三", "打开计算器算一下 27×13"] { t(Hearing.hints(a, words: w).isEmpty, "不该乱提示 \(a) → \(Hearing.hints(a, words: w))") }
+        t(Apps.find("Croom")?.url.lastPathComponent == "Google Chrome.app", "按读音找应用"); t(Apps.find("完全不存在的应用") == nil, "不乱找应用")
+        for a in ["哦，你为什么不", "回车呢，我我需要你来帮我调研呀，你你怎么没有继续？进行呢"] { t(Job.isNudge(a), "催促 \(a)") }
+        t(!Job.isNudge("帮我打开 QQ"), "不是催促"); t(Parser.isProse("明白了，是 AI 模型学习。我这就去搜。") && !Parser.isProse("click #3"), "大白话")
+        let z = LiveView.outSize(CGRect(x: 0, y: 0, width: 1920, height: 1080)); t(z.width * z.height <= 1_500_000 && z.height == 1000, "截图尺寸上限，高正好 1000")
+        for (q, want) in [("计算器", "Calculator.app"), ("微信", "WeChat.app"), ("QQ", "QQ.app"), ("QQ音乐", "QQMusic.app"), ("备忘录", "Notes.app"), ("浏览器", "Google Chrome.app"), ("访达", "Finder.app"), ("系统设置", "System Settings.app"), ("哔哩哔哩", "哔哩哔哩.app"), ("飞书", "Lark.app")] {
+            let got = Apps.find(q)?.url.lastPathComponent; t(got == want, "找应用 \(q) → \(got ?? "无")")
+        }
+        print(bad == 0 ? "通过 \(n) 项" : "失败 \(bad) / \(n)")
+        return bad == 0
+    }
+}
+
+/// Plays sentences into the listening side against a stand-in for the acting side, and checks what comes out.
+@MainActor final class EarTest: Hands, Judge {
+    var busy = false, acted = false, awaiting = false, askedAt: Double?, log: [String] = [], delay = 0, mine: (String) -> Bool = { _ in true }
+    func start(_ g: String, hold: Hold) { busy = true; log.append("start:\(hold):\(g)") }
+    func allow(_ h: Hold) { log.append("allow:\(h)") }
+    func add(_ s: String, urgent: Bool, goal: String?) { log.append("add\(urgent ? "!" : ""):\(s.split(separator: "\n")[0])") }
+    func also(_ s: String, urgent: Bool) { log.append("add\(urgent ? "!" : ""):用户又说：\(s)") }
+    func release(_ g: String) { log.append("release:\(g)") }
+    func retreat() { busy = false; acted = false; log.append("retreat") }
+    func halt() { busy = false; log.append("halt") }
+    func freeze(_ on: Bool) { log.append(on ? "freeze" : "thaw") }
+    func answer(_ y: Bool) { askedAt = nil; log.append("answer:\(y)") }
+    func ignored(_ s: String, sure: Bool) { log.append("ignored") }
+    var beside = false
+    func contested(_ at: Double) -> Bool { beside }
+    func weigh(_ s: String, during: String?, at: Double) -> Task<Bool, Never> { let d = delay, v = mine(s); return Task { if d > 0 { try? await Task.sleep(for: .milliseconds(d)) }; return v } }
+    func note(_ s: String) {}
+    var voice = Who.off
+    func speaker(since: Double) -> Who { voice }
+    func stranger(_ len: Int, yes: Bool) { log.append(yes ? "not-you" : "stranger") }
+
+    static func run() async -> (Int, [String]) {
+        var n = 0, bad: [String] = []
+        func go(_ name: String, _ want: [String], mine: @escaping (String) -> Bool = { _ in true }, delay: Int = 0, busy: Bool = false, asked: Double? = nil, _ f: (Ear, EarTest) async -> Void) async {
+            let h = EarTest(); h.mine = mine; h.delay = delay; h.busy = busy; h.askedAt = asked
+            let e = Ear(h, h); await f(e, h); try? await Task.sleep(for: .milliseconds(delay + 25))
+            n += 1; let got = h.log.filter { !$0.hasPrefix("allow:live") }
+            if got != want { bad.append("✗ \(name)\n    应当 \(want)\n    实际 \(got)") }
+        }
+        func u(_ i: Int, _ s: String, _ at: Double = nowMs()) -> Utterance { Utterance(id: i, at: at, text: s) }
+        func say(_ e: Ear, _ i: Int, _ s: String) { e.partial(u(i, s)); e.partial(u(i, s)) }
+        await go("一句简单的任务", ["start:draft:打开微信", "allow:guess", "release:打开微信"]) { e, _ in e.partial(u(1, "打开微信")); e.lull(u(1, "打开微信")); e.pause(u(1, "打开微信")); e.final(u(1, "打开微信")) }
+        await go("静音后措辞变了", ["start:draft:打开微", "retreat", "start:guess:打开微信", "release:打开微信"]) { e, _ in e.lull(u(1, "打开微")); e.pause(u(1, "打开微信")); e.final(u(1, "打开微信")) }
+        await go("停顿后接着说", ["start:draft:打开微信", "retreat", "start:live:打开微信找到小王", "add:用户说完了，最后说的是：发个你好", "release:打开微信找到小王，发个你好"]) { e, _ in e.lull(u(1, "打开微信")); e.resumed(1); say(e, 1, "打开微信找到小王，发个"); e.final(u(1, "打开微信找到小王，发个你好")) }
+        await go("准备好的正是第一步", ["start:draft:打开微信", "add:用户说完了，最后说的是：然后找到小王", "release:打开微信，然后找到小王"]) { e, _ in e.lull(u(1, "打开微信")); say(e, 1, "打开微信然后"); say(e, 1, "打开微信然后找到"); e.final(u(1, "打开微信然后找到小王")) }
+        await go("标点变化不丢字", ["start:live:打开微信", "add:用户接着说：找到小王", "add!:用户说完了，最后说的是：不要发送", "release:打开微信，找到小王，不要发送"]) { e, _ in say(e, 1, "打开微信，找到小王，不要"); e.final(u(1, "打开微信找到小王不要发送")) }
+        await go("旁人接话不算后半句", ["start:live:打开微信", "release:打开微信"], mine: { !$0.contains("火锅") }) { e, _ in say(e, 1, "打开微信，晚上吃火锅吗，好呀"); e.final(u(1, "打开微信，晚上吃火锅吗，好呀吃火锅")) }
+        await go("旁人说个不停就收尾", ["start:live:打开微信", "release:打开微信"], mine: { _ in false }) { e, _ in for t in ["打开微信，晚上吃啥，", "打开微信，晚上吃啥，随便吧，", "打开微信，晚上吃啥，随便吧，那就火锅，", "打开微信，晚上吃啥，随便吧，那就火锅，几点呢"] { say(e, 1, t + "嗯嗯"); try? await Task.sleep(for: .milliseconds(5)) } }
+        await go("判断还没回来就喊停", ["halt"], delay: 60) { e, h in h.busy = false; e.final(u(1, "这个页面讲了什么")); e.final(u(2, "停")) }
+        await go("判断还没回来又说了下一句", ["start:live:打开微信", "add:用户又说：这个页面讲了什么", "add:用户说完了，最后说的是：找到小王", "release:打开微信，找到小王"], delay: 40) { e, _ in e.final(u(1, "这个页面讲了什么")); say(e, 2, "打开微信，找到"); try? await Task.sleep(for: .milliseconds(60)); e.final(u(2, "打开微信，找到小王")); try? await Task.sleep(for: .milliseconds(50)) }
+        await go("别人的好不算确认", [], busy: true, asked: 0) { e, _ in for (i, t) in ["好", "可以", "行", "对"].enumerated() { e.final(u(i + 1, t)) } }
+        await go("问题出现前说的确认不算", [], busy: true, asked: nowMs()) { e, _ in e.final(u(1, "确认", nowMs() - 900)) }
+        await go("说确认", ["answer:true"], busy: true, asked: nowMs() - 2000) { e, _ in e.final(u(1, "确认")) }
+        await go("说取消只拒绝不停工", ["answer:false"], busy: true, asked: nowMs() - 2000) { e, _ in e.final(u(1, "取消")) }
+        await go("确认时说停下来", ["halt"], busy: true, asked: nowMs() - 2000) { e, _ in e.final(u(1, "停下来")) }
+        await go("确认时改主意", ["answer:false", "add!:用户又说：不对，发给小李"], busy: true, asked: nowMs() - 2000) { e, _ in e.final(u(1, "不对，发给小李")) }
+        await go("确认时旁人聊天", ["ignored"], mine: { _ in false }, busy: true, asked: nowMs() - 2000) { e, _ in e.final(u(1, "你晚上回来吃饭吗")) }
+        await go("等等我不是停", ["freeze", "thaw", "ignored"], mine: { _ in false }, busy: true) { e, _ in e.partial(u(1, "等等")); e.partial(u(1, "等等我马上")); e.final(u(1, "等等我马上来")) }
+        await go("说停就停", ["freeze", "halt"], busy: true) { e, _ in e.partial(u(1, "停下")); e.final(u(1, "停下。")) }
+        await go("做事时的短纠正", ["add!:用户又说：不对"], busy: true) { e, _ in e.final(u(1, "不对")) }
+        await go("空闲时的短话", ["ignored"]) { e, _ in e.final(u(1, "不对")) }
+        await go("说继续", ["start:none:继续"]) { e, _ in e.final(u(1, "继续")) }
+        await go("说到一半关麦", ["start:draft:打开微信", "allow:guess", "release:打开微信"]) { e, _ in e.lull(u(1, "打开微信")); e.pause(u(1, "打开微信")); e.off(u(1, "打开微信")) }
+        await go("准备时麦克风断开", ["start:draft:打开微信", "retreat"]) { e, _ in e.lull(u(1, "打开微信")); e.lost() }
+        await go("边说边做时麦克风断开", ["start:live:打开微信", "release:打开微信"]) { e, _ in say(e, 1, "打开微信，找到小王"); e.lost() }
+        await go("句尾说停", ["start:live:打开微信", "halt"]) { e, _ in say(e, 1, "打开微信，找到"); e.final(u(1, "打开微信，找到小王，停")) }
+        await go("转述别人的话", ["ignored"], mine: { _ in false }) { e, _ in say(e, 1, "我昨天跟他说，打开那个文件，他不听"); e.final(u(1, "我昨天跟他说，打开那个文件，他不听")) }
+        await go("做事时又有新任务", ["add:用户又说：打开微信"], busy: true) { e, _ in e.lull(u(1, "打开微信")); e.pause(u(1, "打开微信")); e.final(u(1, "打开微信")) }
+        await go("已经打开了又接着说", ["start:draft:打开微信", "allow:guess", "add:用户说完了，最后说的是：找到小王", "release:打开微信，找到小王"]) { e, h in e.lull(u(1, "打开微信")); e.pause(u(1, "打开微信")); h.acted = true; e.resumed(1); e.final(u(1, "打开微信找到小王")) }
+        // Another app has just begun recording: the words alone no longer decide.
+        await go("对别的应用口述", ["ignored"], mine: { _ in false }) { e, h in h.beside = true; say(e, 1, "帮我写一封邮件，发给小王"); e.lull(u(1, "帮我写一封邮件，发给小王")); e.pause(u(1, "帮我写一封邮件，发给小王")); e.final(u(1, "帮我写一封邮件，发给小王")) }
+        await go("别的应用在录，这句还是对它说的", ["start:guess:打开微信", "release:打开微信"]) { e, h in h.beside = true; e.lull(u(1, "打开微信")); e.pause(u(1, "打开微信")); try? await Task.sleep(for: .milliseconds(10)); e.final(u(1, "打开微信")) }
+        await go("别的应用在录，喊了名字就不用猜", ["start:draft:Dive，打开微信", "allow:guess", "release:Dive，打开微信"], mine: { _ in false }) { e, h in h.beside = true; e.lull(u(1, "Dive，打开微信")); e.pause(u(1, "Dive，打开微信")); e.final(u(1, "Dive，打开微信")) }
+        await go("别的应用在录时说的确认不算", ["not-you"], busy: true, asked: nowMs() - 2000) { e, h in h.beside = true; e.final(u(1, "确认")) }
+        await go("别的应用在录时喊停照样停", ["halt"], busy: true) { e, h in h.beside = true; e.final(u(1, "停下")) }
+        // Whose voice it is.
+        func v(_ i: Int, _ who: Who, _ l: [(String, Bool)], _ at: Double = nowMs()) -> Utterance { Utterance(id: i, at: at, text: l.map(\.0).joined(), who: who, words: l.count > 1 ? l.map { .init(s: $0.0, mine: $0.1) } : []) }
+        await go("旁人下命令", ["stranger"]) { e, _ in e.lull(v(1, .other, [("打开微信", false)])); e.pause(v(1, .other, [("打开微信", false)])); e.final(v(1, .other, [("打开微信", false)])) }
+        await go("旁人说确认", ["not-you"], busy: true, asked: nowMs() - 2000) { e, _ in e.final(v(1, .other, [("确认", false)])) }
+        await go("听不准的确认", ["not-you"], busy: true, asked: nowMs() - 2000) { e, _ in e.final(v(1, .unsure, [("确认", true)])) }
+        await go("本人说确认", ["answer:true"], busy: true, asked: nowMs() - 2000) { e, _ in e.final(v(1, .me, [("确认", true)])) }
+        await go("旁人喊停也停", ["halt"], busy: true) { e, _ in e.final(v(1, .other, [("停下", false)])) }
+        await go("一句里夹着旁人的话", ["start:none:打开微信找到小王"]) { e, _ in e.final(v(1, .me, [("打开微信", true), ("晚上吃火锅吗", false), ("找到小王", true)])) }
+        await go("边说边做时夹着旁人的话", ["start:live:打开微信", "add:用户说完了，最后说的是：找到小王", "release:打开微信，找到小王"]) { e, _ in e.partial(u(1, "打开微信，晚上")); e.partial(u(1, "打开微信，晚上")); e.final(v(1, .me, [("打开微信，", true), ("晚上吃火锅吗", false), ("找到小王", true)])) }
+        await go("旁人开头不动手", ["stranger"]) { e, h in h.voice = .other; say(e, 1, "打开微信，找到小王"); e.final(v(1, .other, [("打开微信，找到小王", false)])) }
+        await go("准备之后发现是旁人", ["start:draft:打开微信", "retreat", "stranger"]) { e, _ in e.lull(u(1, "打开微信")); e.pause(v(1, .other, [("打开微信", false)])); e.final(v(1, .other, [("打开微信", false)])) }
+        // The microphone is shared; only who began when is remembered.
+        do {
+            func t(_ ok: Bool, _ what: String) { n += 1; if !ok { bad.append("✗ " + what) } }
+            let c = Company()
+            c.update([7: "Chrome"], at: 1000); t(c.beside(2000, now: 3000).isEmpty && c.fact(2000, now: 3000).isEmpty, "早就在录的不影响任何一句")
+            c.update([7: "Chrome", 9: "输入法"], at: 5000); t(c.beside(5200, now: 7000).map(\.name) == ["输入法"] && c.fact(5200, now: 7000) == "也在录音的应用：输入法（2 秒前开始录）", "刚开始录的记得住 \(c.fact(5200, now: 7000))")
+            c.update([7: "Chrome"], at: 9000); t(c.beside(8000, now: 9500).count == 1 && c.fact(8000, now: 9500).hasSuffix("，刚停）") && c.beside(9200, now: 9900).isEmpty, "录完之后说的不受影响")
+            c.update([9: "输入法"], at: 20_000); t(c.beside(20_500, now: 21_000).count == 1 && c.beside(700_000, now: 700_000).isEmpty, "录得很久的算背景")
+            c.restart(); c.update([9: "输入法"], at: 30_000); t(c.beside(30_500, now: 31_000).isEmpty, "重新开麦后从头记")
+            t(Company.app(in: "/System/Applications/Calculator.app/Contents/Frameworks/X.app/Contents/MacOS/X") == Company.app(in: "/System/Applications/Calculator.app/Contents/MacOS/Calculator") && Company.app(in: "/usr/bin/say") == nil, "认得出是哪个应用 \(Company.app(in: "/System/Applications/Calculator.app/Contents/MacOS/Calculator") ?? "无")")
+        }
+        return (n, bad)
+    }
+}

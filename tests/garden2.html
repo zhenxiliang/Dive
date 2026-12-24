@@ -1,0 +1,46 @@
+<!doctype html><meta charset=utf8><title>花园保卫战 2</title><style>body{margin:0;overflow:hidden;background:#6b8e4e;font-family:"PingFang SC",system-ui}canvas{display:block}</style><canvas id=c></canvas><script>
+// 接近《植物大战僵尸》前几关：开局宽松，每行有割草机兜底，卡片有冷却，最后一大波。撑过全部僵尸胜利，某行割草机用掉后又有僵尸进屋则失败。
+const Q=new URLSearchParams(location.search),SP=+Q.get('speed')||1,c=document.getElementById('c'),x=c.getContext('2d');let W,H,CW,CH;const X0=150,Y0=128;
+const fit=()=>{const d=devicePixelRatio||1;W=innerWidth;H=innerHeight;c.width=W*d;c.height=H*d;c.style.width=W+'px';c.style.height=H+'px';x.setTransform(d,0,0,d,0,0);CW=(W-X0-70)/9;CH=(H-Y0-14)/5};fit();onresize=fit;
+let R=+Q.get('s')||7;const rnd=()=>(R=(R*16807)%2147483647)/2147483647;const send=o=>fetch('/log',{method:'POST',body:JSON.stringify(o)});
+const CARDS=[{n:'向日葵',cost:50,cd:5},{n:'豌豆射手',cost:100,cd:5},{n:'坚果墙',cost:50,cd:16}].map((k,i)=>({...k,x:230+i*150,r:0}));
+let sun=100,sel=-1,P=[],Z=[],B=[],S=[],M=[1,1,1,1,1].map(()=>({s:0,x:X0-44})),t=0,over='',nextSun=3,wave=0,kills=0,stat={fall:0,grow:0,gotFall:0,gotGrow:0,collect:0,plant:0,bad:0};
+const T=[34,50,64,77,89,100,110,119,128,136,144,152,153,154,156,157],TOTAL=T.length;let msg='',msgAt=-9;
+function tick(d){if(over)return;t+=d;for(const k of CARDS)k.r=Math.max(0,k.r-d);
+ if(t>nextSun){nextSun=t+6;stat.fall++;S.push({k:0,x:X0+50+rnd()*(W-X0-220),y:-20,ty:Y0+50+rnd()*(H-Y0-130),e:t+13})}for(const s of S)if(s.y<s.ty)s.y=Math.min(s.ty,s.y+150*d);
+ while(wave<TOTAL&&t>T[wave]){if(wave==11){msg='一大波僵尸正在接近！';msgAt=t}Z.push({r:Math.floor(rnd()*5),x:W-10,hp:8,max:8,w:rnd()*6});wave++}
+ for(const p of P){p.c-=d;if(p.k==0&&p.c<0){p.c=14;stat.grow++;S.push({k:1,x:p.x+CW*.24,y:p.y+4,ty:p.y+CH*.22,e:t+14})}if(p.k==1&&p.c<0&&Z.some(z=>z.r==p.r&&z.x>p.x)){p.c=1.4;B.push({r:p.r,x:p.x+CH*.3,y:p.y-CH*.13})}}
+ for(const b of B){b.x+=430*d;const z=Z.filter(z=>z.r==b.r&&Math.abs(z.x-b.x)<20)[0];if(z){z.hp--;z.hit=t;b.x=1e9;if(z.hp<=0)kills++}}B=B.filter(b=>b.x<W+30);
+ for(const z of Z){z.w+=d*5;const p=P.find(p=>p.r==z.r&&z.x-p.x<CW*.42&&z.x-p.x>-CW*.3);if(p){p.hp-=d;if(p.hp<=0)P=P.filter(q=>q!=p)}else z.x-=CW/5*d;const m=M[z.r];if(z.x<X0-20&&m.s==0)m.s=1;if(z.x<X0-70)end('失败')}
+ M.forEach((m,r)=>{if(m.s==1){m.x+=620*d;for(const z of Z)if(z.r==r&&Math.abs(z.x-m.x)<46&&z.hp>0){z.hp=0;kills++}if(m.x>W+60)m.s=2}});Z=Z.filter(z=>z.hp>0);
+ S=S.filter(s=>s.e>t);if(wave==TOTAL&&!Z.length)end('胜利')}
+function end(s){over=s;send({over:s,t:Math.round(t),kills,plants:P.length,mowers:M.filter(m=>m.s==0).length,...stat})}
+const txt=(s,a,b,z,f='#fff',al='center')=>{x.fillStyle=f;x.font=`700 ${z}px "PingFang SC",system-ui`;x.textAlign=al;x.fillText(s,a,b)};
+const disc=(a,b,r,f,ry=r)=>{x.fillStyle=f;x.beginPath();x.ellipse(a,b,r,ry,0,0,7);x.fill()};
+const line=(p,w,f)=>{x.strokeStyle=f;x.lineWidth=w;x.lineCap='round';x.beginPath();p.forEach((q,i)=>i?x.lineTo(q[0],q[1]):x.moveTo(q[0],q[1]));x.stroke()};
+const face=(a,b,r,f='#2b1a08')=>{disc(a-r*.32,b-r*.12,r*.13,f,r*.2);disc(a+r*.32,b-r*.12,r*.13,f,r*.2);x.strokeStyle=f;x.lineWidth=Math.max(1.4,r*.09);x.beginPath();x.arc(a,b+r*.12,r*.34,.35,2.8);x.stroke()};
+function plant(k,a,b,s,hp=1){
+ if(k==0){line([[a,b+s*.1],[a,b+s*.92]],s*.13,'#3f8f2b');disc(a-s*.3,b+s*.8,s*.28,'#4fae35',s*.12);disc(a+s*.3,b+s*.8,s*.28,'#4fae35',s*.12);for(let i=0;i<14;i++){const g=i/14*6.283;x.save();x.translate(a+Math.cos(g)*s*.47,b-s*.12+Math.sin(g)*s*.47);x.rotate(g);disc(0,0,s*.23,'#ffc81e',s*.12);x.restore()}disc(a,b-s*.12,s*.38,'#8a4f17');face(a,b-s*.12,s*.38,'#1d0f02')}
+ if(k==1){line([[a-s*.05,b+s*.2],[a-s*.05,b+s*.9]],s*.14,'#2f7d22');for(const d of[-1,1])disc(a-s*.05+d*s*.32,b+s*.85,s*.32,'#3f9c2d',s*.13);disc(a-s*.05,b-s*.15,s*.46,'#79d23c');disc(a+s*.46,b-s*.17,s*.24,'#79d23c',s*.17);disc(a+s*.64,b-s*.17,s*.12,'#2f6b16',s*.17);disc(a+s*.08,b-s*.3,s*.09,'#10220a',s*.13);line([[a-s*.45,b-s*.3],[a-s*.78,b-s*.5]],s*.15,'#4fae35')}
+ if(k==2){disc(a,b+s*.12,s*.58,'#a8692f',s*.78);disc(a-s*.14,b-s*.02,s*.36,'#c08546',s*.52);face(a,b+s*.05,s*.5,'#2b1605');if(hp<.6)line([[a+s*.2,b-s*.55],[a+s*.06,b-s*.3],[a+s*.24,b-s*.1]],2.5,'#4d2a0c')}}
+function zombie(z){const s=CH*.3,a=z.x,b=Y0+(z.r+.5)*CH-s*.1,k=Math.sin(z.w)*s*.12;line([[a-s*.12,b+s*.55],[a-s*.2-k,b+s*1.25]],s*.24,'#3c4a63');line([[a+s*.15,b+s*.55],[a+s*.2+k,b+s*1.25]],s*.24,'#3c4a63');x.fillStyle='#6d4a34';x.fillRect(a-s*.36,b-s*.28,s*.74,s*.95);x.fillStyle='#eee';x.fillRect(a-s*.3,b-s*.28,s*.2,s*.6);line([[a-s*.2,b-s*.22],[a-s*.24,b+s*.3]],s*.1,'#c62828');line([[a-s*.2,b-s*.05],[a-s*.85,b+s*.02+k]],s*.18,'#8fae85');line([[a-s*.1,b+s*.12],[a-s*.8,b+s*.26-k]],s*.18,'#8fae85');disc(a-s*.06,b-s*.72,s*.46,z.hit>t-.12?'#e8f3e2':'#9dbb92',s*.52);disc(a-s*.24,b-s*.8,s*.14,'#fff');disc(a+s*.1,b-s*.8,s*.14,'#fff');disc(a-s*.27,b-s*.79,s*.055,'#111');disc(a+s*.07,b-s*.79,s*.055,'#111');line([[a-s*.3,b-s*.45],[a+s*.08,b-s*.42]],s*.08,'#472a2a');line([[a-s*.1,b-s*1.2],[a-s*.2,b-s*1.36]],2,'#333')}
+function sunlet(a,b){for(let i=0;i<10;i++){const g=i/10*6.283+t*.6;line([[a+Math.cos(g)*20,b+Math.sin(g)*20],[a+Math.cos(g)*31,b+Math.sin(g)*31]],5,'#ffe45c')}disc(a,b,21,'#ffd21f');disc(a-4,b-4,12,'#fff08a')}
+function draw(){x.fillStyle='#6b8e4e';x.fillRect(0,0,W,H);x.fillStyle='#d8c39a';x.fillRect(0,Y0,X0-66,H);x.fillStyle='#a5452f';x.fillRect(0,Y0,26,H);
+ for(let r=0;r<5;r++)for(let k=0;k<9;k++){x.fillStyle=(r+k)%2?'#4f9d33':'#62b342';x.fillRect(X0+k*CW,Y0+r*CH,CW,CH)}
+ x.fillStyle='#7a4a22';x.fillRect(0,0,W,Y0-14);x.fillStyle='#4d2c10';x.fillRect(0,Y0-14,W,6);sunlet(66,44);x.fillStyle='#fff3cf';x.fillRect(24,76,84,28);txt(sun,66,98,22,'#222');
+ CARDS.forEach((k,i)=>{const ok=sun>=k.cost&&k.r<=0;x.fillStyle=sel==i?'#fffbe0':'#e6d3a4';x.fillRect(k.x-66,6,132,102);if(sel==i){x.strokeStyle='#ff9800';x.lineWidth=5;x.strokeRect(k.x-64,8,128,98)}plant(i,k.x-24,38,27);txt(k.cost,k.x+36,46,20,'#222');txt(k.n,k.x,100,17,'#222');if(!ok&&sel!=i){x.fillStyle='rgba(40,40,40,.55)';x.fillRect(k.x-66,6,132,102*(sun<k.cost?1:k.r/k.cd))}});
+ txt(`已消灭 ${kills}/${TOTAL}`,W-110,42,20);const pw=170,pr=Math.min(1,t/T[TOTAL-1]);x.fillStyle='#2b1a0a';x.fillRect(W-195,60,pw,16);x.fillStyle='#8bd13f';x.fillRect(W-195,60,pw*pr,16);txt('关卡进度',W-110,98,15);
+ M.forEach((m,r)=>{if(m.s==2)return;const a=m.x,b=Y0+(r+.62)*CH;x.fillStyle='#d32f2f';x.fillRect(a-20,b-14,40,20);x.fillStyle='#999';x.fillRect(a-24,b+4,48,8);disc(a-13,b+14,7,'#222');disc(a+13,b+14,7,'#222');line([[a-18,b-12],[a-34,b-34]],4,'#555')});
+ for(const p of P)plant(p.k,p.x,p.y,CH*.36,p.hp/p.m);for(const z of [...Z].sort((a,b)=>a.r-b.r))zombie(z);for(const b of B){disc(b.x,b.y,10,'#4fc41e');disc(b.x-3,b.y-3,4,'#c5f59b')}for(const s of S)sunlet(s.x,s.y);
+ if(t-msgAt<3.5&&msgAt>0)txt(msg,W/2,H/2,46,'#d50000');if(over){x.fillStyle='rgba(0,0,0,.74)';x.fillRect(0,0,W,H);txt(over=='胜利'?'胜利':'失败',W/2,H/2,96,over=='胜利'?'#ffe14d':'#ff5b5b');txt(over=='胜利'?'你守住了花园':'僵尸进了你的屋子',W/2,H/2+62,30)}}
+const note=(e,a,b)=>{if(Q.get('watch'))send({ev:e,at:Math.round(t*10)/10,sun,x:a|0,y:b|0})};
+c.onmousedown=e=>{if(over)return;const a=e.clientX,b=e.clientY;let i=S.findIndex(s=>Math.hypot(s.x-a,s.y-b)<34);if(i>=0){stat[S[i].k?'gotGrow':'gotFall']++;S.splice(i,1);sun+=25;stat.collect++;note('收阳光',a,b);return}
+ i=CARDS.findIndex(k=>Math.abs(k.x-a)<66&&b<110);if(i>=0){const k=CARDS[i];if(sun<k.cost||k.r>0){note('选卡失败:'+(sun<k.cost?'阳光不够':'冷却中'),a,b);return}sel=i;note('选中'+k.n,a,b);return}
+ if(sel>=0&&a>X0&&b>Y0){const k=Math.floor((a-X0)/CW),r=Math.floor((b-Y0)/CH),K=CARDS[sel];if(k<9&&r<5&&!P.some(p=>p.r==r&&p.col==k)){sun-=K.cost;K.r=K.cd;const hp=sel==2?36:4;P.push({k:sel,r,col:k,x:X0+(k+.5)*CW,y:Y0+(r+.5)*CH,c:sel?0.5:6,hp,m:hp});stat.plant++;sel=-1;note('种下'+K.n,a,b);return}note('格子已占',a,b);stat.bad++;return}stat.bad++;note('没选卡就点地',a,b)};
+const truth=()=>({sun,sel:sel<0?'无':CARDS[sel].n,plants:P.map(p=>[CARDS[p.k].n,p.r+1,p.col+1]),zombies:Z.map(z=>[z.r+1,Math.max(1,Math.min(9,Math.floor((z.x-X0)/CW)+1))]),suns:S.length,kills,mowers:M.map(m=>m.s==0?1:0)});
+const SC=+Q.get('scene');function scene(n){R=n*7919+13;for(let i=0;i<5;i++)rnd();sun=[25,50,75,100,125,150,175,200,250][Math.floor(rnd()*9)];P=[];Z=[];S=[];const m=4+Math.floor(rnd()*8);
+ for(let i=0;i<m;i++){const r=Math.floor(rnd()*5),k=Math.floor(rnd()*5);if(P.some(p=>p.r==r&&p.col==k))continue;const y=k==0?0:rnd()<.7?1:2;P.push({k:y,r,col:k,x:X0+(k+.5)*CW,y:Y0+(r+.5)*CH,c:9,hp:9,m:9})}
+ const z=1+Math.floor(rnd()*4);for(let i=0;i<z;i++)Z.push({r:Math.floor(rnd()*5),x:X0+(5+rnd()*4)*CW,hp:6,max:8,w:rnd()*6});for(let i=0;i<Math.floor(rnd()*4);i++)S.push({x:X0+rnd()*(W-400),y:Y0+40+rnd()*(H-Y0-120),ty:0,e:1e9});draw();send({truth:truth()})}
+if(SC)setTimeout(()=>scene(SC),300);else if(Q.get('watch'))setInterval(()=>send({truth:truth(),at:Math.round(t*10)/10}),500);
+let last=performance.now();if(!SC)setInterval(()=>{const n=performance.now();let d=Math.min(.25,(n-last)/1000)*SP;last=n;while(d>0){tick(Math.min(d,.04));d-=.04}draw()},33);send({ready:['garden2']});
+</script>

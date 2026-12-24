@@ -1,0 +1,582 @@
+import AppKit
+import AVFoundation
+import Carbon.HIToolbox
+import ServiceManagement
+import SwiftUI
+
+@main enum Entry {
+    @MainActor static func main() {
+        if CommandLine.arguments.contains("--selftest") {
+            let ok = SelfTest.run()
+            var r: (Int, [String])?
+            Task { r = await EarTest.run() }
+            while r == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            r!.1.forEach { print($0) }
+            print(r!.1.isEmpty ? "听话规则通过 \(r!.0) 项" : "听话规则失败 \(r!.1.count) / \(r!.0)")
+            exit(ok && r!.1.isEmpty ? 0 : 1)
+        }
+        let app = NSApplication.shared
+        let d = Delegate()
+        app.delegate = d
+        app.setActivationPolicy(Prefs.inDock ? .regular : .accessory)
+        withExtendedLifetime(d) { app.run() }
+    }
+}
+
+@MainActor final class Delegate: NSObject, NSApplicationDelegate, AgentUI, Hands {
+    private var hud: HUD!
+    private var overlay: Overlay!
+    private var bubble: Bubble!
+    let agent = Agent()
+    let voice = Voice()
+    private var settings: NSWindow?
+    private var item: NSStatusItem!
+    private var lastEsc = 0.0
+    private var rest: Task<Void, Never>?
+    private var warmed = false, hinted = false
+    private var quiet = (0, ""), spoken = 0
+    private let aim = Aim()
+    private lazy var ear = Ear(self, aim)
+    private var control: Control?
+    private var hotkey: EventHotKeyRef?
+    private(set) var saidLog: [String] = []
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        // Two copies would fight over the microphone and the bar. The person decides which one stays.
+        if !Prefs.headless, let id = Bundle.main.bundleIdentifier {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: id).filter { $0.processIdentifier != getpid() && !$0.isTerminated && kill($0.processIdentifier, 0) == 0 && !Self.isTest($0.processIdentifier) }
+            if !others.isEmpty {
+                let a = NSAlert()
+                a.messageText = "Dive 已经在运行"
+                a.informativeText = "要退出正在运行的那个，换成刚打开的这个（\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") 版）吗？"
+                a.addButton(withTitle: "换成这个"); a.addButton(withTitle: "取消")
+                NSApp.activate(ignoringOtherApps: true)
+                guard a.runModal() == .alertFirstButtonReturn else { NSApp.terminate(nil); return }
+                others.forEach { $0.terminate() }
+                let t = nowMs()
+                while nowMs() - t < 2500, others.contains(where: { kill($0.processIdentifier, 0) == 0 }) { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+                others.filter { kill($0.processIdentifier, 0) == 0 }.forEach { $0.forceTerminate() }
+            }
+        }
+        hud = HUD(); overlay = Overlay(); bubble = Bubble()
+        Input.watch()
+        agent.ui = self
+        let m = hud.model
+        m.toggleMic = { [weak self] in self?.toggleMic() }
+        m.send = { [weak self] in self?.type($0) }
+        m.stop = { [weak self] in self?.ear.stopped(); self?.agent.stop() }
+        m.settings = { [weak self] in self?.openSettings() }
+        voice.on = { [weak self] in self?.heard($0) }
+        aim.voice = { [weak self] in self?.voice.speaker(since: $0) ?? .off }
+        Task.detached(priority: .utility) { Voiceprint.shared.load() }
+        Enroller.hush = { [weak self] in if self?.hud.model.mic == true { self?.toggleMic() } }
+        aim.situation = { [weak self] in self?.agent.situation ?? "" }
+        if Prefs.headless { control = Control(self); control?.start(); Task.detached { _ = Apps.installed() }; return }
+        menu(); keys()
+        Task.detached { _ = Apps.installed() }
+        if !Brain.shared.ready || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() { m.status = "先在设置里完成授权和密钥"; openSettings() }
+        else { Task { try? await Brain.shared.warm() }; arrive(asked: !Self.atLogin) }
+        #if DEV
+        if CommandLine.arguments.contains("--dev") { control = Control(self); control?.start() }
+        #endif
+    }
+    private static func isTest(_ pid: pid_t) -> Bool {
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid], n = 0
+        guard sysctl(&mib, 3, nil, &n, nil, 0) == 0, n > 0 else { return false }
+        var buf = [UInt8](repeating: 0, count: n)
+        guard sysctl(&mib, 3, &buf, &n, nil, 0) == 0 else { return false }
+        return Data(buf).range(of: Data("--headless".utf8)) != nil
+    }
+    /// Started by the system at login, not by the person.
+    private static var atLogin: Bool {
+        guard let e = NSAppleEventManager.shared().currentAppleEvent, e.eventID == AEEventID(kAEOpenApplication) else { return false }
+        return e.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+    }
+    /// The icon was clicked: show the bar, start listening, and give the screen back to what the person was working in.
+    private func arrive(asked: Bool) {
+        hud.show()
+        if asked, Prefs.listenOnOpen, !hud.model.mic, AVCaptureDevice.authorizationStatus(for: .audio) != .denied { toggleMic() }
+        guard settings?.isVisible != true, NSApp.isActive || NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(), let b = Apps.behind() else { return }
+        NSApp.yieldActivation(to: b); b.activate()
+    }
+    // Both may be asked for while a second copy is still wondering whether to take over, before there is a bar.
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { if hud != nil { arrive(asked: true) }; return false }
+    func applicationDockMenu(_ a: NSApplication) -> NSMenu? {
+        guard hud != nil else { return nil }
+        let m = NSMenu()
+        for (t, s) in [(hud.model.mic ? "停止听" : "开始听", #selector(toggleMic)), ("打字…", #selector(openTyping)), ("停止任务", #selector(stopAll)), ("设置…", #selector(openSettings))] { let i = NSMenuItem(title: t, action: s, keyEquivalent: ""); i.target = self; m.addItem(i) }
+        return m
+    }
+    @objc private func about() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: NSAttributedString(string: "说一句话，它替你操作这台 Mac。\n语音在本机识别，决策用 \(Models.name)。\n声纹模型：pyannote / WeSpeaker，FluidInference 转换，CC BY 4.0。", attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])])
+    }
+    /// The app's own mark for the menu bar: a pointer going under, one ring on the water.
+    static func mark() -> NSImage {
+        let i = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            guard let g = NSGraphicsContext.current?.cgContext else { return false }
+            let a = 28.0 * .pi / 180, v: [(Double, Double)] = [(0, -7.6), (4.9, 1.2), (1.6, 0.7), (1.6, 7), (-1.6, 7), (-1.6, 0.7), (-4.9, 1.2)]
+            let p = v.map { CGPoint(x: 9.4 + $0.0 * cos(a) - $0.1 * sin(a), y: 8.3 + $0.0 * sin(a) + $0.1 * cos(a)) }, path = CGMutablePath()
+            path.addLines(between: p); path.closeSubpath()
+            g.setLineJoin(.round); g.setLineWidth(1); g.addPath(path); g.drawPath(using: .fillStroke)
+            let ring = CGRect(x: 1, y: 10.2, width: 12.6, height: 4)
+            // The far side of the ring passes behind the pointer.
+            g.saveGState(); g.setLineWidth(1.1); g.addRect(CGRect(x: 0, y: 0, width: 18, height: 18)); g.addPath(path.copy(strokingWithWidth: 2.4, lineCap: .round, lineJoin: .round, miterLimit: 1)); g.addPath(path); g.clip(using: .evenOdd)
+            g.strokeEllipse(in: ring); g.restoreGState()
+            return true
+        }
+        i.isTemplate = true; return i
+    }
+    func applicationWillTerminate(_ n: Notification) { control?.stop() }
+
+    private func menu() {
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = Self.mark(); item.button?.setAccessibilityLabel("Dive")
+        let mm = NSMenu()
+        for (t, s, k) in [("开关麦克风", #selector(toggleMic), ""), ("打字…", #selector(openTyping), ""), ("停止", #selector(stopAll), ""), ("设置…", #selector(openSettings), ",")] {
+            let i = NSMenuItem(title: t, action: s, keyEquivalent: k); i.target = self; mm.addItem(i)
+        }
+        mm.addItem(.separator())
+        mm.addItem(NSMenuItem(title: "退出 Dive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        item.menu = mm
+        // Accessory apps still need an Edit menu for paste to work in text fields.
+        let main = NSMenu(), e = NSMenuItem(), sub = NSMenu(title: "编辑")
+        for (t, s, k) in [("剪切", #selector(NSText.cut(_:)), "x"), ("拷贝", #selector(NSText.copy(_:)), "c"), ("粘贴", #selector(NSText.paste(_:)), "v"), ("全选", #selector(NSText.selectAll(_:)), "a")] { sub.addItem(NSMenuItem(title: t, action: s, keyEquivalent: k)) }
+        e.submenu = sub
+        let own = NSMenuItem(), o = NSMenu(title: "Dive")
+        for (t, s, k) in [("关于 Dive", #selector(about), ""), ("设置…", #selector(openSettings), ",")] { let i = NSMenuItem(title: t, action: s, keyEquivalent: k); i.target = self; o.addItem(i) }
+        o.addItem(.separator()); o.addItem(NSMenuItem(title: "退出 Dive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        own.submenu = o; main.addItem(own); main.addItem(e); NSApp.mainMenu = main
+    }
+    private func keys() {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, p in
+            let d = Unmanaged<Delegate>.fromOpaque(p!).takeUnretainedValue()
+            DispatchQueue.main.async { MainActor.assumeIsolated { d.toggleMic() } }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x44495645, id: 1), GetApplicationEventTarget(), 0, &hotkey)
+        NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in if e.keyCode == 53 { MainActor.assumeIsolated { self?.esc() } } }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in if e.keyCode == 53 { MainActor.assumeIsolated { self?.esc() } }; return e }
+    }
+    private func esc() {
+        if nowMs() - lastEsc < 1000 { lastEsc = 0; stopAll() } else { lastEsc = nowMs() }
+    }
+    @objc func stopAll() { ear.stopped(); agent.stop(); if hud.model.mic || voice.running { voice.stop(); hud.model.mic = false; hud.model.level = 0; hud.model.heard = "" } }
+    @objc func openTyping() { hud.openTyping() }
+    @objc func openSettings() {
+        if settings == nil {
+            let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.title = "Dive 设置"; w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: SettingsView(begin: { [weak self] in guard let self else { return }; self.settings?.close(); if !self.hud.model.mic { self.toggleMic() } }))
+            w.setContentSize(NSSize(width: 680, height: 560)); w.center()
+            settings = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settings?.makeKeyAndOrderFront(nil)
+    }
+    private func ready() -> Bool {
+        if !AXIsProcessTrusted() { hud.model.status = "还没有辅助功能权限"; openSettings(); return false }
+        if !Brain.shared.ready { hud.model.status = "还没有填 \(Models.name) 的密钥"; openSettings(); return false }
+        return true
+    }
+    @objc func toggleMic() {
+        if hud.model.mic { let left = voice.tail(); voice.stop(); Task { ear.off(await left()) }; hud.model.mic = false; hud.model.level = 0; hud.model.heard = ""; if !agent.busy { hud.model.status = "麦克风已关" }; return }
+        guard ready() else { return }
+        hud.model.mic = true
+        hud.model.status = Voiceprint.shared.enrolled || hinted ? "在听" : "在听。到设置里录一段声音，就只听你的"
+        hinted = true
+        agent.preheat()
+        Task { async let w: Void? = try? Brain.shared.warm(); await voice.start(); _ = await w }
+    }
+    func type(_ t: String) {
+        let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, ready() else { return }
+        hud.model.heard = s
+        bubble.dismiss()
+        // Typed by hand, so spelled as meant.
+        var once = Set<String>(); Hotwords.see(s, once: &once)
+        ear.typed(s)
+    }
+
+    // MARK: speech → ear → agent
+
+    func heard(_ e: Voice.Event) {
+        let m = hud.model
+        switch e {
+        case .level(let v): let x = CGFloat(v); if abs(m.level - x) > 0.002 { m.level = x }
+        case .partial(let u):
+            Wall.shared.heard()
+            m.heard = Hotwords.fix(u.text)
+            if !warmed { warmed = true; agent.preheat() }
+            ear.partial(u)
+        case .lull(let u): ear.lull(u); quiet = (u.id, u.text.folded)
+        case .pause(let u): ear.pause(u)
+        case .resumed(let id): ear.resumed(id)
+        case .final(let u):
+            Wall.shared.heard()
+            warmed = false
+            // Lengths only: what was said is written down later, and only if it was meant for Dive.
+            Trace.shared.log("heard", ["len": u.text.count, "early": quiet.0 == u.id && quiet.1 == u.text.folded, "quiet": Int(voice.silence), "who": "\(u.who)", "mixed": !u.words.isEmpty].merging(Prefs.headless ? ["s": u.text, "own": u.own, "turns": Voiceprint.shared.last] : [:]) { x, _ in x })
+            if Talk.isNoise(Talk.clean(u.text)), !agent.busy { m.heard = "" }
+            ear.final(u)
+        case .failed(let s): ear.lost(); m.mic = false; m.level = 0; m.status = s; Trace.shared.log("voice_error", ["e": s])
+        }
+    }
+
+    // MARK: Hands
+
+    var busy: Bool { agent.busy }
+    var acted: Bool { agent.acted }
+    var awaiting: Bool { agent.awaiting }
+    var askedAt: Double? { hud.confirming ? hud.askedAt : nil }
+    func start(_ goal: String, hold: Hold) { agent.start(goal, hold: hold) }
+    func allow(_ h: Hold) { agent.allow(h) }
+    func add(_ s: String, urgent: Bool, goal: String?) { agent.add(s, urgent: urgent, goal: goal) }
+    func also(_ s: String, urgent: Bool) { agent.also(s, urgent: urgent) }
+    func release(_ goal: String) { agent.release(goal) }
+    func retreat() { agent.retreat() }
+    func halt() { agent.stop(); hud.model.heard = "" }
+    func freeze(_ on: Bool) { agent.freeze(on) }
+    func answer(_ yes: Bool) { hud.resolve(yes) }
+    func stranger(_ len: Int, yes: Bool) {
+        Trace.shared.log("stranger", ["len": len, "yes": yes])
+        if yes { hud.model.status = "没把握是你在确认，请点按钮"; return }
+        if !agent.busy { hud.model.heard = ""; hud.model.status = "不是你的声音，没理会" }
+    }
+    func ignored(_ s: String, sure: Bool) {
+        Trace.shared.log("chat", ["len": s.count, "sure": sure])
+        if !agent.busy { hud.model.heard = ""; hud.model.status = sure ? "在听" : "没当成任务。要我做，就先喊一声 Dive" }
+    }
+
+    // MARK: AgentUI
+
+    func agent(task: String?, waiting: Int) {
+        let m = hud.model
+        m.task = task.map { waiting > 0 ? "\($0) · 做完接着做另外 \(waiting) 件" : $0 } ?? (waiting > 0 ? "马上回到刚才的任务" : "")
+        if task != nil { m.heard = "" }
+    }
+    func agent(status: String, phase: Agent.Phase) {
+        let m = hud.model
+        let grow = (m.phase == .idle) != (phase == .idle)
+        m.status = status; m.phase = phase
+        if grow { m.resize() }
+        rest?.cancel()
+        guard phase == .idle else { return }
+        overlay.hide()
+        rest = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self, self.agent.phase == .idle else { return }
+            m.heard = ""; m.status = self.voice.running ? "在听" : "点麦克风，说出你想做的事"
+        }
+    }
+    func agent(say: String, more: Bool) {
+        if !more { saidLog.append(say); if saidLog.count > 50 { saidLog.removeFirst() } }
+        bubble.show(say, more: more)
+    }
+    func agent(show: [String]) { saidLog.append(show.joined(separator: "\n")); bubble.show(card: show) }
+    func agent(ask: String) { saidLog.append(ask); bubble.show(ask, asking: true) }
+    func agent(done: String) { bubble.show(done) }
+    func confirm(_ what: String) async -> Bool? { await hud.confirm(what) }
+    func cancelConfirm() { hud.resolve(false) }
+    func cursor(to p: CGPoint, label: String, tap: Bool) { bubble.acted = (p, nowMs()); overlay.move(to: p, label, tap: tap) }
+    func mark(_ r: CGRect, _ text: String) { overlay.mark(r, text) }
+    func clearMarks() { overlay.clear() }
+
+    // MARK: test channel
+
+    /// Where the red thing of the test window is in this very picture, in thousandths.
+    static func red(_ k: Reflex.Small) -> [Double]? {
+        var n = 0, sx = 0, sy = 0
+        for y in 0..<k.h { for x in 0..<k.w { let i = (y * k.w + x) * 3; if k.px[i] > 215, k.px[i + 1] < 95, k.px[i + 2] < 95 { n += 1; sx += x; sy += y } } }
+        return n > 5 ? [(Double(sx) / Double(n) + 0.5) / Double(k.w) * 1000, (Double(sy) / Double(n) + 0.5) / Double(k.h) * 1000] : nil
+    }
+    func handle(_ o: [String: Any]) async -> [String: Any] {
+        switch o["op"] as? String {
+        case "run" where !Prefs.headless, "script" where !Prefs.headless, "observe" where !Prefs.headless, "play" where !Prefs.headless, "checkup" where !Prefs.headless, "mic" where !Prefs.headless, "press" where !Prefs.headless, "overhear" where !Prefs.headless, "press_close" where !Prefs.headless, "ask" where !Prefs.headless, "tidy" where !Prefs.headless: return ["error": "tests run in the headless instance only"]
+        case "bubble": if let l = o["card"] as? [String] { bubble.show(card: l, force: true) } else { bubble.show(o["text"] as? String ?? "") }; return ["ok": true]
+        case "tidy":
+            // Closes only what the tests opened: tabs by exact title, untitled documents by exact text.
+            let titles = Set(o["tabs"] as? [String] ?? []), texts = Set(o["texts"] as? [String] ?? []), dry = o["dry"] as? Bool ?? true
+            guard let n = o["app"] as? String, let app = Apps.running(n) else { return ["error": "app"] }
+            let pid = app.processIdentifier
+            return ["r": await Task.detached { () -> [String] in
+                var out: [String] = []
+                for w in AX.elems(AX.app(pid), kAXWindowsAttribute) {
+                    var queue = [w], i = 0, tabs: [(AXUIElement, String)] = [], body: String?
+                    while i < queue.count, i < 900 {
+                        let e = queue[i]; i += 1
+                        let r = AX.str(e, kAXRoleAttribute)
+                        if r == "AXTextArea", body == nil { body = AX.str(e, kAXValueAttribute) }
+                        if r == "AXRadioButton" || AX.str(e, kAXSubroleAttribute) == "AXTabButton" { tabs.append((e, [kAXTitleAttribute, kAXDescriptionAttribute].map { AX.str(e, $0) }.first { !$0.isEmpty } ?? "")) }
+                        if r != "AXWebArea" { queue += AX.elems(e, kAXChildrenAttribute) }
+                    }
+                    let ours = { (name: String) in titles.contains(where: { name == $0 || name.hasPrefix($0 + " - ") }) }
+                    // The whole window may go only when every single tab in it came from the tests.
+                    if !dry, !tabs.isEmpty, tabs.allSatisfy({ ours($0.1) }), let x = AX.elem(w, kAXCloseButtonAttribute) {
+                        AXUIElementPerformAction(x, kAXPressAction as CFString); out.append("关闭窗口，含 \(tabs.count) 个测试标签"); usleep(500_000); continue
+                    }
+                    for (t, name) in tabs {
+                        guard titles.contains(where: { name == $0 || name.hasPrefix($0 + " - ") }) else { if o["list"] as? Bool == true { out.append("保留 " + String(name.prefix(6)) + "…") }; continue }
+                        out.append("关闭标签 " + name)
+                        if !dry, let x = AX.elems(t, kAXChildrenAttribute).last(where: { AX.str($0, kAXRoleAttribute) == "AXButton" }) { AXUIElementPerformAction(x, kAXPressAction as CFString); usleep(250_000) }
+                    }
+                    let title = AX.str(w, kAXTitleAttribute)
+                    if !texts.isEmpty, title.hasPrefix("Untitled"), let b = body {
+                        guard texts.contains(b.trimmingCharacters(in: .whitespacesAndNewlines)) else { out.append("保留 \(title)，内容对不上，\(b.count) 字"); continue }
+                        out.append("关闭 \(title)")
+                        if !dry, let x = AX.elem(w, kAXCloseButtonAttribute) {
+                            AXUIElementPerformAction(x, kAXPressAction as CFString); usleep(700_000)
+                            var q = AX.elems(AX.app(pid), kAXWindowsAttribute), k = 0
+                            while k < q.count, k < 500 {
+                                let e = q[k]; k += 1
+                                if AX.str(e, kAXRoleAttribute) == "AXButton", ["Delete", "Don’t Save", "Don't Save", "删除", "不存储"].contains(AX.str(e, kAXTitleAttribute)) { AXUIElementPerformAction(e, kAXPressAction as CFString); usleep(500_000); break }
+                                if AX.str(e, kAXRoleAttribute) != "AXTextArea" { q += AX.elems(e, kAXChildrenAttribute) }
+                            }
+                        }
+                    }
+                }
+                return out
+            }.value]
+        case "state":
+            return ["ax": AXIsProcessTrusted(), "screen": CGPreflightScreenCaptureAccess(), "mic": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, "key": Brain.shared.ready, "busy": agent.busy, "phase": agent.phase.rawValue, "status": hud.model.status, "confirm": hud.model.confirm ?? "", "summary": agent.lastSummary, "said": saidLog, "pid": getpid(), "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""]
+        case "run":
+            guard let t = o["text"] as? String, let n = o["app"] as? String, let r = Apps.running(n) else { return ["error": "text and a running app are required"] }
+            agent.pinned = r.processIdentifier; agent.besides = Set((o["besides"] as? [String] ?? []).compactMap { Apps.running($0)?.processIdentifier }); agent.pure = o["pure"] as? Bool ?? false
+            type(t); return ["ok": true]
+        case "tune":
+            if let v = o["tight"] as? Bool { AX.tight = v }; if let v = o["spots"] as? Bool { AX.spots = v }; if let v = o["once"] as? Bool { Agent.once = v }; if let v = o["keep"] as? Int { Agent.keep = v }; if let v = o["chase"] as? Bool { Chase.on = v }; if let v = o["lead"] as? Double { Chase.lead = v }; if let v = o["rut"] as? Bool { Rut.on = v }; if let v = o["thread"] as? Bool { Agent.thread = v }; if let v = o["muse"] as? Bool { Agent.muse = v }
+            return ["tight": AX.tight, "spots": AX.spots, "once": Agent.once, "keep": Agent.keep]
+        case "portraits":
+            // Pictures of the menu bar mark and the settings, to look at without opening anything on the person's screen.
+            let dir = o["dir"] as? String ?? NSTemporaryDirectory()
+            func save(_ r: NSBitmapImageRep?, _ n: String) { try? r?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + n)) }
+            let big = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 360, pixelsHigh: 90, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            if let big {
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: big)
+                NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 360, height: 90).fill()
+                let m = Self.mark(); m.draw(in: NSRect(x: 9, y: 9, width: 72, height: 72)); m.draw(in: NSRect(x: 120, y: 27, width: 36, height: 36)); m.draw(in: NSRect(x: 190, y: 36, width: 18, height: 18))
+                NSGraphicsContext.restoreGraphicsState(); save(big, "mark.png")
+            }
+            for p in SettingsView.Page.allCases {
+                let v = NSHostingView(rootView: SettingsView(page: p)); let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 680, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+                w.isReleasedWhenClosed = false; w.contentView = v; w.setContentSize(NSSize(width: 680, height: 560)); w.orderBack(nil); v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(350))
+                if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r); save(r, "settings-\(p).png") }
+                w.close()
+            }
+            return ["ok": true]
+        case "js": let r = await Scratch.shared.run(o["code"] as? String ?? "", seconds: o["seconds"] as? Double ?? 6); return ["ok": r.ok, "text": r.text, "acts": r.acts, "made": Scratch.shared.made]
+        case "meter": return ["n": Meter.today.n, "yuan": Meter.today.yuan, "held": Wall.shared.held, "task": Meter.task, "capturing": agent.capturing, "chased": agent.chased, "driven": agent.reflexFired, "reflexes": agent.reflexes, "rules": agent.memo]
+        case "lean": Agent.lean = o["on"] as? Bool ?? true; return ["ok": true]
+        case "front": Prefs.bringFront = o["on"] as? Bool ?? true; return ["ok": true]
+        case "overhear": spoken += 1; ear.final(Utterance(id: 1_000_000 + spoken, at: nowMs(), text: o["text"] as? String ?? "")); return ["ok": true]
+        case "aim":
+            let l = o["lines"] as? [String] ?? [], was = aim.situation, alone = aim.beside; if let c = o["beside"] as? String { aim.beside = { _ in c } }; if let p = o["prompt"] as? String { aim.rival = p }; defer { aim.beside = alone; aim.rival = Brain.rival }; if let c = o["context"] as? String { aim.situation = { c } }; defer { aim.situation = was }
+            var r: [[String: Any]] = []
+            let on = o["busy"] as? Bool ?? false
+            for s in l { Wall.shared.heard(); if o["ration"] as? Bool != true { Wall.shared.verdict(true) }; let r0 = Aim.rule(s, busy: on), k = r0 == .task && !Aim.called(s) && aim.contested(nowMs()) ? .unsure : r0, t = nowMs(); let yes = k == .unsure && o["local"] as? Bool != true ? await aim.weigh(s, during: o["during"] as? String, at: nowMs()).value : k == .task; r.append(["s": s, "rule": "\(k)", "task": yes, "ms": Int(nowMs() - t)]) }
+            return ["r": r]
+        case "stop": ear.stopped(); agent.stop(); return ["ok": true]
+        // Tests may decline a confirmation, never grant one.
+        case "deny": hud.resolve(false); return ["ok": true]
+        // Says yes for the tester, on the hidden copy only and only to the button it names.
+        case "grant" where Prefs.headless: guard let w = o["to"] as? String, w.count > 2, let q = hud.model.confirm, q.contains(w), !q.contains("鼠标") else { return ["ok": false] }; hud.resolve(true); return ["ok": true]
+        case "settings": openSettings(); return ["ok": true]
+        case "ask_screen": SettingsModel().askScreen(); return ["ok": true]
+        case "ask":
+            // Shows the model one test window and returns its plain answer.
+            guard let q = o["text"] as? String, let n = o["app"] as? String, Apps.running(n) != nil else { return ["error": "text and app"] }
+            let shot = o["blind"] as? Bool == true ? nil : await agent.look(n, desktop: false).shot
+            var img = shot?.jpeg
+            if let j = img, let z = o["form"] as? [Double], z.count == 3 { img = LiveView.reshape(j, to: CGSize(width: z[0], height: z[1]), pad: z[2] > 0) }
+            if let j = img, let px = o["px"] as? Double { img = LiveView.shrink(j, to: px) }
+            let sys = o["real"] as? Bool == true ? Brain.system(Models.pick("fast")) : o["system"] as? String ?? "按要求回答。"
+            Brain.shared.direct = o["direct"] as? Bool ?? false; defer { Brain.shared.direct = false }
+            do { let g = try await Brain.shared.once([Msg(role: "system", text: sys), Msg(role: "user", text: q, image: img)], think: o["think"] as? Bool ?? false, as: Models.pick("fast"), why: .trial, claim: { true }, onTail: { _ in }) { _ in }
+                return ["red": shot?.look.flatMap { Self.red($0) } ?? [], "answer": g.text, "ms": Int(g.total), "ttft": Int(g.ttft), "line": Int(g.firstLine), "in": g.usage.prompt, "hit": g.usage.cached, "out": g.usage.output, "kb": (img?.count ?? 0) / 1024] } catch { return ["error": error.localizedDescription] }
+        case "checkup":
+            // Tests may describe a stand-in service; a real one uses the saved key.
+            var p = Models.pick("fast")
+            if let m = o["model"] as? String { p = Profile(id: "test-" + m, name: m, base: o["base"] as? String ?? p.base, model: m); Models.all = Models.all.filter { $0.id != p.id } + [p] }
+            let r = await Models.check(p)
+            if o["use"] as? Bool == true { Models.choose("fast", r.id) }
+            return ["report": r.report, "fit": r.fit ?? false, "space": r.space.rawValue, "refuses": Array(r.refuses)]
+        case "brain" where Prefs.headless:
+            // A stand-in service on this Mac, set up and switched to the way the settings do it.
+            if let b = o["base"] as? String {
+                guard let a = Models.address(b) else { return ["error": "address"] }
+                var p = Profile(id: Models.otherID, name: o["name"] as? String ?? "甲", base: a, model: o["name"] as? String ?? "甲"); Models.other = p
+                do { let ids = try await Brain.shared.list(p); if let m = Models.match(p.model, ids) { p.model = m; Models.other = p } } catch { return ["error": error.localizedDescription] }
+                if o["check"] as? Bool == true { _ = await Models.check(p) }
+            }
+            if let u = o["use"] as? String { Models.use(u) }
+            let p = Models.pick("fast"); return ["id": p.id, "name": p.name, "model": p.model, "report": p.report, "refuses": Array(p.refuses).sorted(), "ready": Brain.shared.ready, "unpriced": Meter.unpriced]
+        case "setup" where Prefs.headless:
+            // The same steps the settings page takes, against a stand-in service on this Mac.
+            let m = SettingsModel(); m.otherBase = o["url"] as? String ?? ""; m.otherName = o["model"] as? String ?? ""; m.setUp(o["choose"] as? String)
+            for _ in 0..<300 { try? await Task.sleep(for: .milliseconds(100)); if !m.checking { break } }
+            return ["note": m.otherNote, "offers": m.offers, "model": Models.other?.model ?? "", "kept": Prefs.other?.offers ?? [], "ok": m.atHome]
+        case "warm": let t = nowMs(); do { try await Brain.shared.warm(); return ["ms": Int(nowMs() - t)] } catch { return ["error": error.localizedDescription] }
+        case "script": return ["r": await agent.runScript(o["lines"] as? [String] ?? [], on: o["app"] as? String, reuse: o["reuse"] as? Bool ?? false)]
+        case "observe":
+            let s = await agent.look(o["app"] as? String, desktop: o["desktop"] as? Bool ?? false)
+            var r: [String: Any] = ["text": s.text, "secure": s.snap.hasSecure, "buried": s.snap.buried, "ms": Int(s.ms), "ax_ms": Int(s.snap.ms), "crop": "\(s.crop)"]
+            if let k = s.shot?.look, let q = Self.red(k) { r["red"] = q }
+            if let j = s.shot { r["size"] = "\(j.size)"; r["bytes"] = j.jpeg.count; if let f = o["save"] as? String { try? j.jpeg.write(to: URL(fileURLWithPath: f)) } }
+            return r
+        case "press_close": return ["closed": await bubble.pressClose()]
+        case "press":
+            let how = o["how"] as? String ?? "post", pts = (o["at"] as? [[Double]] ?? [[37, 34]]).map { CGPoint(x: $0[0], y: $0[1]) }
+            // The question is a dummy: nothing is waiting on the answer except this test.
+            var answer = "没回答", opened = 0
+            let old = hud.model.settings; hud.model.settings = { opened += 1 }; defer { hud.model.settings = old }
+            if o["ask"] as? Bool == true { Task { answer = await hud.confirm("测试问题") .map { $0 ? "确认" : "取消" } ?? "超时" }; try? await Task.sleep(for: .milliseconds(450)) }
+            let r = await hud.press(pts, wait: o["wait"] as? Int ?? 450, how: how)
+            // Long enough for a start that was already under way to finish, if it wrongly does.
+            if o["wait"] != nil { try? await Task.sleep(for: .milliseconds(900)) }
+            let on = voice.running || (o["wait"] != nil && voice.live)
+            if voice.running { voice.stop() }; hud.resolve(nil); hud.model.mic = false; hud.model.typing = false; hud.model.resize()
+            return ["r": r, "voice": on, "active": NSApp.isActive, "answer": answer, "settings": opened]
+        case "mic":
+            // Opens the microphone briefly and reports loudness only; words are neither kept nor returned.
+            var top: Float = 0, ticks = 0, why = "", words = 0; let t = nowMs(); var first = 0.0
+            let old = voice.on
+            voice.on = { e in switch e { case .level(let v): ticks += 1; top = max(top, v); if v > 0, first == 0 { first = nowMs() - t }; case .failed(let s): why = s; case .partial: words += 1; default: break } }
+            await voice.start(); let up = nowMs() - t
+            try? await Task.sleep(for: .seconds(min(6, o["seconds"] as? Double ?? 3)))
+            let running = voice.running; voice.stop(); voice.on = old
+            return ["started": running, "start_ms": Int(up), "first_sound_ms": Int(first), "ticks": ticks, "peak": Double(top), "heard_updates": words, "others": Company.shared.all.map(\.name), "error": why]
+        #if DEV
+        case "tabs" where Prefs.headless:
+            // Counts and times only.
+            let t = nowMs(); await Tabs.shared.refresh(only: nil)
+            return ["ms": Int(nowMs() - t), "length": Tabs.shared.line(besides: nil).count, "apps": Tabs.shared.count]
+        case "bars" where Prefs.headless:
+            // Roles only, never a title.
+            guard let app = Apps.running(o["app"] as? String ?? "Safari") else { return ["error": "app"] }
+            let pid = app.processIdentifier
+            return await Task.detached { () -> [String: Any] in
+                let a = AX.app(pid), wins = AX.elems(a, kAXWindowsAttribute), main = AX.elem(a, kAXMainWindowAttribute), focus = AX.elem(a, kAXFocusedWindowAttribute), kids = AX.elems(a, kAXChildrenAttribute)
+                var q = (wins + [main, focus].compactMap { $0 }).prefix(1).map { ($0, "W") }, i = 0, out: [String] = []
+                while i < q.count, i < 900 {
+                    let (e, path) = q[i]; i += 1
+                    let r = AX.str(e, kAXRoleAttribute).replacingOccurrences(of: "AX", with: ""), s = AX.str(e, kAXSubroleAttribute).replacingOccurrences(of: "AX", with: "")
+                    if r == "TabGroup" || r == "RadioButton" || s.contains("Tab") { out.append("\(i) \(path)>\(r).\(s)") }
+                    if r == "WebArea" { continue }
+                    q += AX.elems(e, kAXChildrenAttribute).map { ($0, path + ">" + r) }
+                }
+                return ["windows": wins.count, "main": main != nil, "focus": focus != nil, "kids": kids.map { AX.str($0, kAXRoleAttribute) }, "nodes": i, "hits": Array(out.prefix(6)), "n": out.count]
+            }.value
+        case "fetch" where Prefs.headless:
+            // A tiny file through the same download as the speech model: whole, broken off, and wrong.
+            let m = EarModel(id: "test-fetch", title: "t", repo: o["repo"] as? String ?? "", parts: [.init(name: "f", remote: o["file"] as? String ?? "", size: Int64(o["size"] as? Int ?? 0), sum: o["sum"] as? String ?? "")])
+            if let part = o["part"] as? String { try? FileManager.default.createDirectory(at: m.folder, withIntermediateDirectories: true); try? Data(part.utf8).write(to: m.folder.appendingPathComponent("f.part")) }
+            EarStore.chunk = Int64(o["chunk"] as? Int ?? 16 << 20); defer { EarStore.chunk = 16 << 20 }
+            EarStore.down = o["down"] as? [String] ?? []
+            if let l = o["later"] as? [String] { Task { while (EarStore.shared.progress ?? 0) < 0.3 { try? await Task.sleep(for: .milliseconds(5)) }; EarStore.down = l } }
+            EarStore.shared.fetch(m); let t = nowMs(); while EarStore.shared.progress != nil, nowMs() - t < 50_000 { try? await Task.sleep(for: .milliseconds(50)) }
+            EarStore.down = []
+            let r: [String: Any] = ["ms": Int(nowMs() - t), "installed": m.installed, "note": EarStore.shared.note, "left": ((try? FileManager.default.contentsOfDirectory(atPath: m.folder.path)) ?? []).sorted()]
+            try? FileManager.default.removeItem(at: m.folder); return r
+        case "ears" where Prefs.headless:
+            if let on = o["on"] as? Bool { Prefs.betterEar = on; if on { Listener.shared.wake() } else { Listener.shared.stop() } }
+            let t = nowMs(); while o["wait"] != nil, !Listener.shared.ready, nowMs() - t < 15000 { try? await Task.sleep(for: .milliseconds(50)) }
+            return ["ready": Listener.shared.ready, "model": Listener.shared.running, "ms": Int(nowMs() - t), "context": Listener.context.count]
+        case "words" where Prefs.headless:
+            if o["reset"] as? Bool == true { Hotwords.reset() }
+            if let f = o["fixes"] as? [String: String] { Hotwords.setFixes(f) }
+            if let l = o["see"] as? [String] { for x in l { var once = Set<String>(); Hotwords.see(x, once: &once) } }
+            if let k = o["keep"] as? [String] { Hotwords.keep(k) }
+            let s = Hotwords.store
+            return ["learned": Hotwords.learned, "seen": s.seen.mapValues(\.n), "fixes": s.fixes, "guesses": s.guesses, "apps": Apps.spokenNames.count, "fixed": (o["say"] as? [String] ?? []).map { [Talk.clean($0), Hearing.note(Talk.clean($0))] }]
+        case "untab" where Prefs.headless:
+            // Closes test tabs one by one, each only after making sure it is the one showing. Everything else is left alone.
+            let mine = Set(o["tabs"] as? [String] ?? [])
+            guard let app = Apps.running("Safari") else { return ["error": "app"] }
+            guard Input.idleHard() > (o["idle"] as? Double ?? 20) else { return ["error": "用户正在用电脑", "idle": Input.idleHard()] }
+            let pid = app.processIdentifier
+            return await Task.detached { () -> [String: Any] in
+                guard let w = AX.mainWindow(pid) else { return ["error": "window"] }
+                func tabs() -> [(AXUIElement, String)] {
+                    var q = [w], i = 0, out: [(AXUIElement, String)] = []
+                    while i < q.count, i < 1500 { let e = q[i]; i += 1; let r = AX.str(e, kAXRoleAttribute); if r == "AXRadioButton" || AX.str(e, kAXSubroleAttribute) == "AXTabButton" { out.append((e, [kAXTitleAttribute, kAXDescriptionAttribute].map { AX.str(e, $0) }.first { !$0.isEmpty } ?? "")) }; if r != "AXWebArea" { q += AX.elems(e, kAXChildrenAttribute) } }
+                    return out
+                }
+                let first = tabs(), home = first.first { (AX.attr($0.0, kAXValueAttribute) as? NSNumber)?.intValue == 1 }?.1
+                var closed = 0, stuck = 0
+                while let t = tabs().first(where: { mine.contains($0.1) }), closed < 80, stuck < 3 {
+                    if Input.idleHard() < 1.5 { return ["closed": closed, "error": "用户回来了，停下"] }
+                    let n = tabs().count
+                    AXUIElementPerformAction(t.0, kAXPressAction as CFString)
+                    var ok = false
+                    for _ in 0..<12 { usleep(50_000); let now = AX.str(w, kAXTitleAttribute); if now == t.1 || now.hasPrefix(t.1) { ok = true; break } }
+                    let shown = AX.str(w, kAXTitleAttribute)
+                    guard ok, mine.contains(where: { shown == $0 || shown.hasPrefix($0) }), let c = AX.menuItem(pid, char: "w", mods: .maskCommand) else { stuck += 1; continue }
+                    AXUIElementPerformAction(c, kAXPressAction as CFString); usleep(180_000)
+                    if tabs().count < n { closed += 1; stuck = 0 } else { stuck += 1 }
+                }
+                if let home, let t = tabs().first(where: { $0.1 == home }) { AXUIElementPerformAction(t.0, kAXPressAction as CFString) }
+                return ["closed": closed, "left": tabs().map(\.1), "stuck": stuck]
+            }.value
+        case "tree" where Prefs.headless:
+            // The bare structure of the page, for seeing how sites mark up their lists.
+            guard let app = Apps.running(o["app"] as? String ?? "Safari") else { return ["error": "app"] }
+            let want = o["near"] as? String ?? "", up = o["up"] as? Int ?? 4, pid = app.processIdentifier
+            return await Task.detached { () -> [String: Any] in
+                guard let w = AX.mainWindow(pid), let p = AX.page(w) else { return ["error": "page"] }
+                var q = [p.area], i = 0
+                while i < q.count, i < 6000 {
+                    let e = q[i]; i += 1
+                    if [kAXValueAttribute, kAXTitleAttribute].contains(where: { AX.str(e, $0) == want }) {
+                        var c = e, chain: [String] = []
+                        for _ in 0..<up { guard let u = AX.elem(c, kAXParentAttribute) else { break }; c = u; chain.append(AX.str(c, kAXRoleAttribute) + "/" + AX.str(c, kAXSubroleAttribute) + "/" + AX.str(c, "AXDOMClassList") + "/孩子\(AX.elems(c, kAXChildrenAttribute).count)") }
+                        return ["chain": chain]
+                    }
+                    q += AX.elems(e, kAXChildrenAttribute)
+                }
+                return ["error": "没找到"]
+            }.value
+        case "draw_bar" where Prefs.headless:
+            let m = HUDModel(); m.task = o["task"] as? String ?? ""; m.status = o["status"] as? String ?? ""; m.heard = o["heard"] as? String ?? ""; m.phase = .acting; m.mic = true; m.confirm = o["confirm"] as? String
+            let v = NSHostingView(rootView: HUDView(m: m).frame(width: 472).padding(12).background(Color(white: 0.75))); v.frame = NSRect(origin: .zero, size: v.fittingSize)
+            v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(250))
+            guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return ["error": "rep"] }
+            v.cacheDisplay(in: v.bounds, to: r); try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: o["save"] as? String ?? "/tmp/bar.png")); return ["ok": true]
+        case "draw_settings" where Prefs.headless:
+            EarStore.shared.refresh()
+            // Drawn off screen; nothing appears.
+            let h = o["height"] as? Double ?? 1500, v = NSHostingView(rootView: SettingsView(tall: h, page: SettingsView.Page(rawValue: o["page"] as? String ?? "") ?? .start)); v.frame = NSRect(x: 0, y: 0, width: 680, height: h)
+            let w = NSWindow(contentRect: v.frame, styleMask: [.borderless], backing: .buffered, defer: false); w.isReleasedWhenClosed = false; w.contentView = v
+            v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(o["wait"] as? Int ?? 400))
+            guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return ["error": "rep"] }
+            v.cacheDisplay(in: v.bounds, to: r)
+            try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: o["save"] as? String ?? "/tmp/settings.png")); return ["ok": true]
+        // The test copy has a list of its own; the one in the settings is left alone.
+        case "hide" where Prefs.headless: Prefs.hidden = o["ids"] as? [String] ?? []; return ["hidden": Prefs.hidden, "windows": Apps.windows().map { $0.split(separator: "「")[0] }.map(String.init)]
+        case "habits" where Prefs.headless: if let l = o["set"] as? [String] { Habits.set(l) }; return ["all": Habits.all, "in_prompt": Brain.system(Models.pick("fast")).contains("用户的习惯")]
+        case "task" where Prefs.headless: return ["task": hud.model.task, "status": hud.model.status]
+        case "enroll" where Prefs.headless:
+            guard let f = o["file"] as? String, let x = Enroller.read(URL(fileURLWithPath: f)) else { return ["error": "file"] }
+            do { let m = try Voiceprint.shared.learn(x, more: o["more"] as? Bool ?? false); let p = Voiceprint.shared.profile!; return ["fit": m, "cut": p.cut, "sure": p.sure] } catch { return ["error": (error as? Voiceprint.Lesson)?.text ?? "\(error)"] }
+        case "unenroll" where Prefs.headless: Voiceprint.shared.forget(); return ["ok": true]
+        case "unplug" where Prefs.headless:
+            // No sound is kept: only how many seconds of it arrived.
+            await voice.start(); try? await Task.sleep(for: .seconds(1)); let a = voice.received
+            voice.unplug(); try? await Task.sleep(for: .milliseconds(100)); let gone = !voice.live
+            try? await Task.sleep(for: .seconds(1.5)); let b = voice.received, on = voice.live
+            voice.stop(); await voice.start(); try? await Task.sleep(for: .milliseconds(700)); let c = voice.received; voice.stop()
+            return ["before": a, "stopped": gone, "after": b, "live": on, "restarted": c]
+        #endif
+        case "play":
+            guard let f = o["file"] as? String, let n = o["app"] as? String, let r = Apps.running(n) else { return ["error": "file and a running app are required"] }
+            agent.pinned = r.processIdentifier
+            hud.model.mic = true; defer { hud.model.mic = false }
+            do { try await voice.play(file: URL(fileURLWithPath: f)); return ["ok": true] } catch { return ["error": error.localizedDescription] }
+        case "mock":
+            guard let p = o["port"] as? Int else { return ["error": "port"] }
+            Brain.shared.mockPort = p
+            return ["ok": true]
+        default: return ["error": "op"]
+        }
+    }
+}

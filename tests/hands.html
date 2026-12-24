@@ -1,0 +1,9 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Dive 手</title><style>body{margin:0;font:16px -apple-system;user-select:none}#a{position:absolute;left:100px;top:120px;width:220px;height:140px;background:#cde}#b{position:absolute;left:500px;top:120px;width:220px;height:140px;background:#edc}#m{display:none;position:absolute;left:500px;top:262px;width:220px;height:60px;background:#9c9}#b:hover+#m{display:block}#dot{position:absolute;left:300px;top:420px;width:44px;height:44px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff 0 18%,#ff2a20 20%)}</style><div id="a">甲</div><div id="b">乙</div><div id="m">悬停菜单</div><div id="dot"></div>
+<script>
+// 每个真实收到的鼠标、键盘事件都报上去，由测试对照。
+const say=o=>fetch('/log',{method:'POST',body:JSON.stringify(o)}),mod=e=>(e.metaKey?'cmd ':'')+(e.shiftKey?'shift ':'')+(e.altKey?'opt ':'')+(e.ctrlKey?'ctrl ':'');let down=0,keys=new Set
+for(const t of['mousedown','mouseup','click','dblclick','contextmenu','auxclick','wheel'])addEventListener(t,e=>{if(t=='mousedown')down=performance.now();say({t,b:e.button,mod:mod(e).trim(),n:e.detail,ms:t=='mouseup'?Math.round(performance.now()-down):0,on:e.target.id})},{passive:false});oncontextmenu=e=>e.preventDefault()
+let last=0;addEventListener('mousemove',e=>{if(performance.now()-last>40){last=performance.now();say({t:'move',held:e.buttons,on:e.target.id})}});b.addEventListener('mouseenter',()=>say({t:'enter'}))
+addEventListener('keydown',e=>{if(!e.repeat)keys.add(e.key.toLowerCase());say({t:'keydown',k:e.key.toLowerCase(),rep:e.repeat,all:[...keys].join('+')})});addEventListener('keyup',e=>{keys.delete(e.key.toLowerCase());say({t:'keyup',k:e.key.toLowerCase()})})
+const d=document.getElementById('dot');let k=0;d.addEventListener('mousedown',()=>{say({t:'dot'});d.style.left=120+(++k*173)%800+'px';d.style.top=360+(k*97)%260+'px'})
+</script>

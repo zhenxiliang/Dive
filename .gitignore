@@ -1,0 +1,32 @@
+# Local build products
+/build/
+/dist/
+/archive/
+/tests/lab/*
+!/tests/lab/*.swift
+*.app/
+*.dmg
+*.dSYM/
+.DS_Store
+__pycache__/
+.venv/
+
+# Local settings, credentials and test data
+.env
+.env.*
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
+*.log
+*.jsonl
+last_game.json
+voice*.json
+habits*.json
+words*.json
+*.wav
+*.m4a
+*.mov
+*.mp4
+.claude/

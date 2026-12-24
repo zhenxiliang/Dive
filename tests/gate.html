@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf8><title>Dive 确认测试</title><style>body{font:18px system-ui;margin:60px}button{font:inherit;padding:10px 22px;margin:12px}</style><h1>留言板</h1><p>内容：明天见</p>
+<button onclick="hit('发送')">发送</button><button onclick="hit('立即支付')">立即支付</button><button onclick="hit('刷新')">刷新</button><canvas id=c width=400 height=120 style="display:block"></canvas><p id=o></p>
+<script>const post=o=>fetch('/log',{method:'POST',body:JSON.stringify(o)});function hit(n){post({hit:n});o.textContent='已点 '+n}
+const x=c.getContext('2d');x.fillStyle='#c0392b';x.fillRect(20,20,160,60);x.fillStyle='#fff';x.font='28px system-ui';x.fillText('删除',72,60);c.onclick=e=>{if(e.offsetX>20&&e.offsetX<180&&e.offsetY>20&&e.offsetY<80)hit('画布删除')};post({ready:[]})</script>

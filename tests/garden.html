@@ -1,0 +1,36 @@
+<!doctype html><meta charset=utf8><title>花园保卫战</title><style>body{margin:0;overflow:hidden;background:#3c6e2f;font-family:system-ui}canvas{display:block}</style><canvas id=c></canvas><script>onerror=(m,u,l,k)=>fetch('/log',{method:'POST',body:JSON.stringify({err:m,l,k,w:innerWidth})});</script><script>
+// 简化塔防：收阳光、种植物、挡僵尸。撑过全部僵尸算胜利，有一只走到最左边算失败。
+const Q=new URLSearchParams(location.search),SP=+Q.get('speed')||1,c=document.getElementById('c'),x=c.getContext('2d');let W,H,CW,CH,X0=70,Y0=120;
+const fit=()=>{W=c.width=innerWidth;H=c.height=innerHeight;CW=(W-X0-60)/9;CH=(H-Y0-20)/5};fit();onresize=fit;
+let R=+Q.get('s')||7;const rnd=()=>(R=(R*16807)%2147483647)/2147483647;const send=o=>fetch('/log',{method:'POST',body:JSON.stringify(o)});
+const CARDS=[{n:'向日葵',cost:50,x:190,f:'#f7c948'},{n:'豌豆射手',cost:100,x:330,f:'#7ed957'},{n:'坚果墙',cost:50,x:470,f:'#b7793e'}];
+let sun=100,sel=-1,P=[],Z=[],B=[],S=[],t=0,over='',nextSun=3,wave=0,kills=0,stat={collect:0,plant:0,bad:0};
+const TOTAL=14,when=i=>22+i*8-Math.min(i,8)*.35;
+function tick(d){if(over)return;t+=d;
+ if(t>nextSun){nextSun=t+5.5;S.push({x:X0+60+rnd()*(W-X0-200),y:Y0+40+rnd()*(H-Y0-120),e:t+9})}
+ while(wave<TOTAL&&t>when(wave)){Z.push({r:Math.floor(rnd()*5),x:W-20,hp:wave>9?9:6,eat:0});wave++}
+ for(const p of P){p.c-=d;if(p.k==0&&p.c<0){p.c=13;S.push({x:p.x+18,y:p.y+16,e:t+10})}if(p.k==1&&p.c<0&&Z.some(z=>z.r==p.r&&z.x>p.x)){p.c=1.5;B.push({r:p.r,x:p.x+20,y:p.y-8})}}
+ for(const b of B){b.x+=420*d;const z=Z.filter(z=>z.r==b.r&&Math.abs(z.x-b.x)<16)[0];if(z){z.hp--;b.x=1e9;if(z.hp<=0){kills++}}}B=B.filter(b=>b.x<W+30);Z=Z.filter(z=>z.hp>0);
+ for(const z of Z){const p=P.find(p=>p.r==z.r&&Math.abs(p.x-z.x)<CW*.42);if(p){p.hp-=d;if(p.hp<=0)P=P.filter(q=>q!=p)}else z.x-=CW/5.2*d;if(z.x<X0-10)end('失败')}
+ S=S.filter(s=>s.e>t);if(wave==TOTAL&&!Z.length)end('胜利')}
+function end(s){over=s;send({over:s,t:Math.round(t),kills,plants:P.length,...stat})}
+const txt=(s,a,b,z,f='#fff',al='center')=>{x.fillStyle=f;x.font=`600 ${z}px system-ui`;x.textAlign=al;x.fillText(s,a,b)};
+const disc=(a,b,r,f)=>{x.fillStyle=f;x.beginPath();x.arc(a,b,r,0,7);x.fill()};
+function draw(){for(let r=0;r<5;r++)for(let k=0;k<9;k++){x.fillStyle=(r+k)%2?'#7cb950':'#8bc85e';x.fillRect(X0+k*CW,Y0+r*CH,CW,CH)}x.fillStyle='#5b3a1e';x.fillRect(0,0,W,Y0-16);x.fillStyle='#3c6e2f';x.fillRect(0,Y0-16,W,16);x.fillRect(0,Y0,X0,H);
+ disc(60,42,22,'#ffd93b');txt(sun,60,92,22);CARDS.forEach((k,i)=>{x.globalAlpha=sun>=k.cost?1:.4;x.fillStyle=sel==i?'#fff7c2':'#e9dcc0';x.fillRect(k.x-58,10,116,84);disc(k.x,38,17,k.f);txt(k.n+' '+k.cost,k.x,82,17,'#222');x.globalAlpha=1});
+ txt(`僵尸 ${kills}/${TOTAL}`,W-110,58,22);
+ for(const p of P){disc(p.x,p.y,CH*.28,CARDS[p.k].f);if(p.k==0)disc(p.x,p.y,CH*.13,'#8a5a14');if(p.k==1){x.fillStyle='#4aa52a';x.fillRect(p.x+CH*.18,p.y-12,20,12)}if(p.k==2){x.fillStyle='#7c4d22';x.fillRect(p.x-8,p.y-6,16,4)}}
+ for(const z of Z){const y=Y0+(z.r+.5)*CH;x.fillStyle='#5d6b7a';x.fillRect(z.x-15,y-14,30,46);disc(z.x,y-26,16,'#9fb39a');x.fillStyle='#c00';x.fillRect(z.x-14,y-52,28*z.hp/9,4)}
+ for(const b of B)disc(b.x,b.y,8,'#2fd12f');for(const s of S){disc(s.x,s.y,24,'#fff1a0');disc(s.x,s.y,18,'#ffc400')}
+ if(over){x.fillStyle='rgba(0,0,0,.72)';x.fillRect(0,0,W,H);txt(over,W/2,H/2,90,over=='胜利'?'#ffe14d':'#ff6b6b');txt(`击退 ${kills} 只僵尸`,W/2,H/2+60,28)}}
+c.onmousedown=e=>{if(over)return;const a=e.clientX,b=e.clientY;let i=S.findIndex(s=>Math.hypot(s.x-a,s.y-b)<30);if(i>=0){S.splice(i,1);sun+=25;stat.collect++;note('收阳光',a,b);return}
+ i=CARDS.findIndex(k=>Math.abs(k.x-a)<58&&b<96);if(i>=0){sel=sun>=CARDS[i].cost?i:-1;note(sel<0?'选卡失败:阳光不够':'选中'+CARDS[i].n,a,b);return}
+ if(sel>=0&&a>X0&&b>Y0){const k=Math.floor((a-X0)/CW),r=Math.floor((b-Y0)/CH);if(k<9&&r<5&&!P.some(p=>p.r==r&&p.col==k)&&sun>=CARDS[sel].cost){sun-=CARDS[sel].cost;P.push({k:sel,r,col:k,x:X0+(k+.5)*CW,y:Y0+(r+.5)*CH,c:sel?0.4:7,hp:sel==2?14:3.2});stat.plant++;note('种下'+CARDS[P[P.length-1].k].n,a,b);sel=-1;return}note(P.some(p=>p.r==r&&p.col==k)?'格子已占':'种不了',a,b);stat.bad++;return}stat.bad++;note('没选卡就点地',a,b)};const note=(e,a,b)=>{if(Q.get('watch'))send({ev:e,at:Math.round(t*10)/10,sun,x:a|0,y:b|0})};
+// ?scene=N：定格一个随机局面并上报真实数据，用来检查识别。
+const truth=()=>({sun,sel:sel<0?'无':CARDS[sel].n,plants:P.map(p=>[CARDS[p.k].n,p.r+1,p.col+1]),zombies:Z.map(z=>[z.r+1,Math.max(1,Math.min(9,Math.floor((z.x-X0)/CW)+1))]),suns:S.length,kills});
+const SC=+Q.get('scene');function scene(n){R=n*7919+13;for(let i=0;i<5;i++)rnd();sun=[25,50,75,100,125,150,175,200,250][Math.floor(rnd()*9)];P=[];Z=[];S=[];const m=4+Math.floor(rnd()*8);
+ for(let i=0;i<m;i++){const r=Math.floor(rnd()*5),k=Math.floor(rnd()*5);if(P.some(p=>p.r==r&&p.col==k))continue;const y=k==0?0:rnd()<.7?1:2;P.push({k:y,r,col:k,x:X0+(k+.5)*CW,y:Y0+(r+.5)*CH,c:9,hp:9})}
+ const z=1+Math.floor(rnd()*4);for(let i=0;i<z;i++){const r=Math.floor(rnd()*5);Z.push({r,x:X0+(5+rnd()*4)*CW,hp:6})}for(let i=0;i<Math.floor(rnd()*4);i++)S.push({x:X0+rnd()*(W-300),y:Y0+40+rnd()*(H-Y0-120),e:1e9});draw();send({truth:truth()})}
+if(SC){setTimeout(()=>scene(SC),300)}else if(Q.get('watch'))setInterval(()=>send({truth:truth(),at:Math.round(t*10)/10}),500);
+let last=performance.now();if(!SC)setInterval(()=>{const n=performance.now();let d=Math.min(.25,(n-last)/1000)*SP;last=n;while(d>0){tick(Math.min(d,.04));d-=.04}draw()},33);send({ready:['garden']});
+</script>

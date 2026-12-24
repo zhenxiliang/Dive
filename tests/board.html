@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf8><title>Dive 校准板</title><style>body{margin:0;overflow:hidden;background:#f4f4f6}canvas{display:block}</style><canvas id=c></canvas><script>
+const q=new URLSearchParams(location.search),seed=+q.get('s')||1,size=+q.get('z')||44;let r=seed*9301+49297;const rnd=()=>(r=(r*9301+49297)%233280)/233280;
+const C={'红色':'#e5342b','蓝色':'#2463eb','绿色':'#16a34a','黄色':'#f5b301','紫色':'#8b3fe0','黑色':'#111'},S=['圆形','方块','三角形','星形'];
+const c=document.getElementById('c'),x=c.getContext('2d');let T=[];
+function lay(){const W=innerWidth,H=innerHeight,d=devicePixelRatio;c.width=W*d;c.height=H*d;c.style.width=W+'px';c.style.height=H+'px';x.setTransform(d,0,0,d,0,0);
+ if(!T.length){let k=0;for(const n in C){const s=S[(k+seed)%4];let p;for(let i=0;i<300;i++){p=[60+rnd()*(W-120),60+rnd()*(H-120)];if(T.every(t=>Math.hypot(t.x-p[0],t.y-p[1])>size*2.6))break}T.push({n:n+s,s,f:C[n],x:p[0],y:p[1],hit:0});k++}}
+ x.clearRect(0,0,W,H);for(const t of T){x.fillStyle=t.f;x.globalAlpha=t.hit?.35:1;const z=size/2;x.beginPath();
+  if(t.s=='圆形')x.arc(t.x,t.y,z,0,7);else if(t.s=='方块')x.rect(t.x-z,t.y-z,size,size);else if(t.s=='三角形'){x.moveTo(t.x,t.y-z);x.lineTo(t.x+z,t.y+z);x.lineTo(t.x-z,t.y+z)}
+  else for(let i=0;i<10;i++){const a=i*Math.PI/5-Math.PI/2,R=i%2?z*.45:z;x.lineTo(t.x+R*Math.cos(a),t.y+R*Math.sin(a))}x.fill()}x.globalAlpha=1}
+lay();onresize=lay;const send=o=>fetch('/log',{method:'POST',body:JSON.stringify(o)});send({ready:T.map(t=>t.n),at:T.map(t=>[t.x,t.y]),w:innerWidth,h:innerHeight});
+c.onclick=e=>{let b=T.map(t=>[Math.hypot(t.x-e.clientX,t.y-e.clientY),t]).sort((a,b)=>a[0]-b[0])[0];const ok=b[0]<=size/2+3;if(ok)b[1].hit++;lay();send({near:b[1].n,dx:Math.round(e.clientX-b[1].x),dy:Math.round(e.clientY-b[1].y),ok,trusted:e.isTrusted})};
+let pen=[];c.onmousedown=()=>{pen=[];window.dn=1};c.onmousemove=e=>{if(window.dn)pen.push([e.clientX|0,e.clientY|0])};c.onmouseup=()=>{window.dn=0;if(pen.length>3)send({stroke:pen.length})};
+onkeydown=e=>send({key:e.key});onwheel=e=>send({wheel:Math.sign(e.deltaY)});
+</script>

@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf8><title>Dive 网页测试</title><style>body{font:16px system-ui;max-width:760px;margin:30px auto}input,select,textarea,button{font:inherit;padding:6px;margin:4px}.row{padding:9px;border-bottom:1px solid #ddd}#pop{display:none;border:2px solid #333;padding:20px;position:fixed;top:120px;left:300px;background:#fff}</style>
+<h1>报名表</h1><p><label>姓名 <input id=n></label> <label>城市 <select id=c><option>北京<option>上海<option>杭州</select></label></p>
+<p><label>备注<br><textarea id=t rows=3 cols=50></textarea></label></p><p><label><input type=checkbox id=k> 需要午餐</label></p>
+<div id=e contenteditable style="border:1px solid #999;padding:8px;min-height:40px" aria-label="自我介绍"></div>
+<p><button onclick="pop.style.display='block'">下一步</button></p><div id=pop><p>请选择场次</p><button onclick="s='上午场';fin()">上午场</button><button onclick="s='下午场';fin()">下午场</button></div>
+<p id=out></p><h2>往期活动</h2><div id=l></div><script>let s='';for(let i=1;i<=80;i++)l.innerHTML+=`<div class=row>第 ${i} 期 <a href="#" onclick="see(${i});return false">查看</a></div>`;
+const mute=location.search.includes('mute');const post=o=>fetch('/log',{method:'POST',body:JSON.stringify(o)});function see(i){post({open:i});if(!mute){document.title='第 '+i+' 期详情';document.body.innerHTML='<h1>第 '+i+' 期详情</h1><p>主题：秋季徒步</p>'}}function fin(){pop.style.display='none';out.textContent='已选择 '+s;post({n:n.value,c:c.value,t:t.value,k:k.checked,e:e.innerText,s})}
+n.oninput=()=>post({input:n.value});onscroll=()=>{clearTimeout(window.q);window.q=setTimeout(()=>post({y:Math.round(scrollY)}),120)};post({ready:['form']})</script>

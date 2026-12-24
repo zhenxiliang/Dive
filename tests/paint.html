@@ -1,0 +1,4 @@
+<!doctype html><meta charset=utf8><title>Dive 白板</title><style>body{margin:0;overflow:hidden}canvas{display:block;background:#fff;cursor:crosshair}</style><canvas id=c></canvas><script>
+const c=document.getElementById('c'),x=c.getContext('2d');c.width=innerWidth;c.height=innerHeight;x.lineWidth=3;x.lineCap='round';let n=0,on=false;
+c.onmousedown=e=>{on=true;n++;x.beginPath();x.moveTo(e.clientX,e.clientY)};c.onmousemove=e=>{if(on){x.lineTo(e.clientX,e.clientY);x.stroke()}};
+onmouseup=()=>{on=false;fetch('/log',{method:'POST',body:JSON.stringify({stroke:n,png:c.toDataURL('image/png')})})};fetch('/log',{method:'POST',body:JSON.stringify({ready:[]})})</script>
