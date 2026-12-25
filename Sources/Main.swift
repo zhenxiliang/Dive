@@ -88,6 +88,8 @@ import SwiftUI
         // Words added by hand used to stand among the built-in ones.
         let added = Prefs.words.filter { !Hearing.common.contains($0) }; if !added.isEmpty { Hotwords.add(added); Prefs.words.removeAll { added.contains($0) } }
         let new = Welcome.due && !Self.atLogin
+        // Only the first time, and before anything new is written down.
+        Ledger.shared.recall(days: Meter.days)
         EarStore.shared.provide(); Updates.shared.start()
         Task { _ = await Dictation.shared.here(Dictation.transcriber()); if new, Dictation.shared.missing { _ = await Dictation.shared.provide() } }
         let lacking = !Brain.shared.ready || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()
@@ -146,13 +148,13 @@ import SwiftUI
         }
         i.isTemplate = true; return i
     }
-    func applicationWillTerminate(_ n: Notification) { control?.stop() }
+    func applicationWillTerminate(_ n: Notification) { control?.stop(); Ledger.shared.flush() }
 
     private func menu() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = Self.mark(); item.button?.setAccessibilityLabel("Dive")
         let mm = NSMenu()
-        for (t, s, k) in [("开关麦克风", #selector(toggleMic), ""), ("打字…", #selector(openTyping), ""), ("停止", #selector(stopAll), ""), ("设置…", #selector(openSettings), ",")] {
+        for (t, s, k) in [("开关麦克风", #selector(toggleMic), ""), ("打字…", #selector(openTyping), ""), ("停止", #selector(stopAll), ""), ("用量…", #selector(openUsage), ""), ("设置…", #selector(openSettings), ",")] {
             let i = NSMenuItem(title: t, action: s, keyEquivalent: k); i.target = self; mm.addItem(i)
         }
         mm.addItem(.separator())
@@ -191,13 +193,14 @@ import SwiftUI
         }
         NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
     }
+    @objc private func openUsage() { showSettings(.cost) }
     func showSettings(_ page: SettingsView.Page) { openSettings(); DispatchQueue.main.async { SettingsView.turn.send(page) } }
     @objc func openSettings() {
         if settings == nil {
             let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = "Dive 设置"; w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: SettingsView(begin: { [weak self] in guard let self else { return }; self.settings?.close(); if !self.hud.model.mic { self.toggleMic() } }))
-            w.setContentSize(NSSize(width: 680, height: 560)); w.center()
+            w.setContentSize(NSSize(width: 860, height: 640)); w.center()
             settings = w
         }
         NSApp.activate(ignoringOtherApps: true)
@@ -392,8 +395,8 @@ import SwiftUI
                 NSGraphicsContext.restoreGraphicsState(); save(big, "mark.png")
             }
             for p in SettingsView.Page.allCases {
-                let v = NSHostingView(rootView: SettingsView(page: p)); let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 680, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
-                w.isReleasedWhenClosed = false; w.contentView = v; w.setContentSize(NSSize(width: 680, height: 560)); w.orderBack(nil); v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(350))
+                let v = NSHostingView(rootView: SettingsView(page: p)); let w = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 860, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+                w.isReleasedWhenClosed = false; w.contentView = v; w.setContentSize(NSSize(width: 860, height: 640)); w.orderBack(nil); v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(350))
                 if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r); save(r, "settings-\(p).png") }
                 w.close()
             }
@@ -647,6 +650,12 @@ import SwiftUI
             v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(250))
             guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return ["error": "rep"] }
             v.cacheDisplay(in: v.bounds, to: r); try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: o["save"] as? String ?? "/tmp/bar.png")); return ["ok": true]
+        case "ledger" where Prefs.headless:
+            // Figures only, no names: the statistics as they stand, or as they come out of another log.
+            let b = (o["log"] as? String).map { f -> Ledger in let x = Ledger(nil); x.recall(URL(fileURLWithPath: f)); return x } ?? Ledger.shared
+            if let f = o["show"] as? String { Ledger.shared.recall(URL(fileURLWithPath: f)) }
+            let g = b.digest(Ledger.Span(rawValue: o["span"] as? String ?? "") ?? .month), row = { (s: Ledger.Sum) -> [String: Any] in ["n": s.n, "fresh": s.fresh, "cached": s.cached, "out": s.out, "yuan": s.yuan, "blind": s.blind] }
+            return ["all": row(g.all), "rest": row(g.rest), "deeds": g.deeds.map { d in row(d.sum).merging(["id": d.id, "end": d.end.rawValue, "ms": d.spent, "len": d.name.count].merging(o["names"] != nil && o["log"] == nil ? ["name": d.name] : [:]) { a, _ in a }) { a, _ in a } }, "bars": g.bars.map { [$0.name, $0.sum.n] as [Any] }, "models": g.models.map { [$0.name, $0.sum.n] as [Any] }]
         case "stakes" where Prefs.headless:
             // What a yes to deleting would touch right now. Only looks.
             let w = await agent.stakes(.erase); return ["count": w.count, "names": w.names, "points": w.at != nil, "asks": Safety.question("删除", w.names.map { $0.oneLine.clipped(40) }, w.count)]
@@ -672,7 +681,7 @@ import SwiftUI
         case "draw_settings" where Prefs.headless:
             EarStore.shared.refresh()
             // Drawn off screen; nothing appears.
-            let h = o["height"] as? Double ?? 1500, v = NSHostingView(rootView: SettingsView(tall: h, page: SettingsView.Page(rawValue: o["page"] as? String ?? "") ?? .start)); v.frame = NSRect(x: 0, y: 0, width: 680, height: h)
+            let h = o["height"] as? Double ?? 1500, v = NSHostingView(rootView: SettingsView(tall: h, span: Ledger.Span(rawValue: o["span"] as? String ?? "") ?? .week, face: UsageView.Face(rawValue: o["face"] as? String ?? "") ?? .yuan, byModel: o["models"] as? Bool ?? false, order: UsageView.Order(rawValue: o["order"] as? String ?? "") ?? .at, opened: o["open"] as? Int, page: SettingsView.Page(rawValue: o["page"] as? String ?? "") ?? .start)); v.frame = NSRect(x: 0, y: 0, width: 860, height: h)
             let w = NSWindow(contentRect: v.frame, styleMask: [.borderless], backing: .buffered, defer: false); w.isReleasedWhenClosed = false; w.contentView = v
             v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(o["wait"] as? Int ?? 400))
             guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return ["error": "rep"] }

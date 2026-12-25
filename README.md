@@ -8,7 +8,7 @@
 
 用说话或打字操作 Mac 的桌面助手。它看着屏幕上的窗口，自己决定下一步，自己动手，看到结果再继续，直到做完。
 
-![版本](https://img.shields.io/badge/版本-0.23-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
+![版本](https://img.shields.io/badge/版本-0.24-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
 
 </div>
 
@@ -86,7 +86,8 @@
 - 默认使用 DeepSeek-V4.1 Flash，也可以接入自己的模型：兼容 OpenAI 接口的云端服务，或本机运行的模型
 - 接入只需要 URL、API Key 和模型名三项；换了服务商，旧密钥不会跟过去
 - 接入时自动测试看图能力、坐标写法和响应速度
-- 查看今天和最近 30 天的请求次数与费用
+- 用量统计：每件任务用了几次请求、多少 token、多少钱，可以按时间或花费排序；也能看今天、7 天和 30 天的总数，以及每个模型各花了多少
+- 判断一句话是不是在叫它的花费单独列出，不算进任务
 - 单个任务达到花费上限时停下询问，默认 2 元，可调整；自己接入的模型要先填价格才能计算
 
 > [!NOTE]
@@ -138,6 +139,7 @@
 | 习惯和词库 | 保存在本机；执行任务时，习惯和用得上的纠正会随指令发送 |
 | API Key | 保存在本机钥匙串，只交给同一签名的 Dive |
 | 检查更新 | 每天最多一次向 GitHub 查询最新版本号，不附带你的任何内容；可以在设置里关闭，点了更新才会下载 |
+| 用量统计 | 只存在本机，保留 30 天；包括每件任务的前 40 个字（网址和长串数字会隐去）、用量和花费，可以一键清空 |
 | 运行记录 | 只在本机保留 7 天，不含截图、密钥和代你输入的文字 |
 
 没有指令时，不发送任何画面，任务结束后屏幕捕捉会自动停止。露出密码框的窗口不截图。每个应用是否允许查看，由你在设置里决定，模型无法更改。
@@ -189,6 +191,7 @@ build/DiveCheck --headless --selftest
 | `Sources/Safety.swift`、`Wall.swift`、`Veil.swift` | 动作确认、发送关卡、敏感内容保护 |
 | `Sources/Ink.swift`、`Svg.swift`、`Script.swift` | 屏幕上的画和标注、图表和表格、网页文字定位 |
 | `Sources/Update.swift` | 应用内更新 |
+| `Sources/Ledger.swift`、`Usage.swift` | 按任务记录用量，用量统计页 |
 | `Sources/HUD.swift`、`Bubble.swift`、`Settings.swift`、`Welcome.swift` | 浮条、气泡、设置和第一次打开的说明 |
 | `Keeper/` | 独立的密钥保管程序 |
 | `Listener/` | 独立的语音识别程序和 llama.cpp 运行库 |

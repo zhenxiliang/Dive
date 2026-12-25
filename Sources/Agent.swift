@@ -62,7 +62,7 @@ import Vision
     private var saidId = 0, ranNow: [String] = [], inRound = false
     /// A task put aside for something more pressing, with all it takes to go on where it stopped.
     private struct Frame {
-        let goal: String, mission: String?, memo: String, missionAt: Double, grids: [String: Grid], history: [String], job: Job?
+        let goal: String, mission: String?, memo: String, missionAt: Double, grids: [String: Grid], history: [String], job: Job?, deed: Int
         let target: pid_t, window: AXUIElement?, tab: AXUIElement?, spent: Double, at = nowMs()
     }
     private var shelf: [Frame] = []
@@ -82,9 +82,10 @@ import Vision
         guard busy else { begin(raw, .none); return }
         // Something that is over in a moment is finished first.
         guard mission != nil || job != nil else { follow.append(raw); tell(); return }
-        let f = Frame(goal: goalNow, mission: mission, memo: memo, missionAt: missionAt, grids: grids, history: history, job: job, target: target, window: targetWindow, tab: (targetWindow ?? AX.mainWindow(target)).flatMap { AX.currentTab($0) }, spent: Meter.task)
+        let f = Frame(goal: goalNow, mission: mission, memo: memo, missionAt: missionAt, grids: grids, history: history, job: job, deed: deed, target: target, window: targetWindow, tab: (targetWindow ?? AX.mainWindow(target)).flatMap { AX.currentTab($0) }, spent: Meter.task)
         Trace.shared.log("switch", ["depth": shelf.count + 1])
         shelf.append(f); if shelf.count > 3 { shelf.removeFirst() }
+        Ledger.shared.end(deed, .aside, goalNow)
         job = nil; paused = nil
         abort(); ui?.cancelConfirm(); Input.unfocus()
         // The new task starts from the screen as it is, not from the old conversation.
@@ -216,9 +217,11 @@ import Vision
             // Always from the request itself, or a chain of messages would grow into one endless request.
             sofar = awaiting ? "" : before
             if root.isEmpty { root = before }
-            begin((awaiting ? before : root) + "。" + t, h); return
+            carries = true; begin((awaiting ? before : root) + "。" + t, h); return
         }
         sofar = ""; root = ""
+        // A question may be answered, or passed over for something else altogether.
+        carries = asking && (goesOn || t.count <= 8)
         begin(t, h)
     }
     func allow(_ h: Hold) { if hold != .none { hold = h } }
@@ -247,7 +250,7 @@ import Vision
     /// Questions are answered straight away; actions are worked out ahead; anything that needs a fresh look waits for the next round.
     private func alongside(_ id: Int, _ s: String) {
         guard msgs.count >= 2 else { return }
-        let e = epoch, t0 = nowMs()
+        let e = epoch, t0 = nowMs(), of = deed
         var m = msgs
         if m.last?.role == "user" { m.append(Msg(role: "assistant", text: ranNow.isEmpty ? "look" : ranNow.joined(separator: "\n"))) }
         m.append(Msg(role: "user", text: """
@@ -265,7 +268,7 @@ import Vision
             if let self, !self.vigilOf.isEmpty { let p = self.target, l = await Task.detached(operation: { AX.snapshot(pid: p, budgetMs: 300) }).value.lines; if !l.isEmpty { m[m.count - 1].text += "\n[此刻窗口里的内容，前面的画面已经旧了，以这个为准]\n" + l.joined(separator: "\n").clipped(6000) } }
             let m = m
             let (lines, feed) = AsyncStream<String>.makeStream()
-            let g = Task.detached(priority: .userInitiated) { defer { feed.finish() }; return try? await Brain.shared.stream(m, think: false) { feed.yield($0) } }
+            let g = Task.detached(priority: .userInitiated) { defer { feed.finish() }; return try? await Ledger.$deed.withValue(of) { try await Brain.shared.stream(m, think: false) { feed.yield($0) } } }
             for await l in lines where !over {
                 guard let self, self.live(e), self.inbox.contains(where: { $0.id == id }) else { over = true; g.cancel(); break }
                 guard case .command(let c) = Parser.parse(l) else { continue }
@@ -304,11 +307,12 @@ import Vision
         if phase == .thinking { set("在看", .thinking) }
     }
     /// Work prepared on a guess is not wanted after all.
-    func retreat() { guard hold != .none else { return }; abort(); set("在听", .idle) }
+    func retreat() { guard hold != .none else { return }; if busy { Ledger.shared.end(deed, .loose) }; abort(); set("在听", .idle) }
     func freeze(_ on: Bool) { frozen = on; if on, busy { set("先停一下", .waiting) } }
 
     func stop(_ why: String = "已停止") {
         shelf = []; follow = []; back?.cancel(); back = nil
+        if busy { Ledger.shared.end(deed, .stopped, goalNow) }
         abort()
         ui?.cancelConfirm()
         ui?.ink.wipe(nil)
@@ -358,6 +362,8 @@ import Vision
         back?.cancel(); back = nil; cooling?.cancel()
         epoch += 1
         let e = epoch
+        // An answer to a question, or more words for the same message, goes on with the same task.
+        deed = Ledger.shared.begin(text, on: carries, again: from?.deed); carries = false
         busy = true; Meter.task = from?.spent ?? 0; limit = max(Prefs.taskLimit, (from?.spent ?? 0) * 2); windowsTold = ""
         hold = h; inbox.forEach { $0.side?.cancel() }; inbox = []; later = []; inRound = false; frozen = false; acted = false
         spoke = false; shown = nil; granted = []; wrote = false; visits = []; replies = []
@@ -379,8 +385,10 @@ import Vision
         asking = false
         set(h == .live ? "边听边做" : h == .none ? "在看" : "在听", .thinking)
         goalNow = text; tell()
-        turn = Task { [weak self] in await self?.run(text, e, from) }
+        turn = Task { [weak self, deed] in await Ledger.$deed.withValue(deed) { await self?.run(text, e, from) } }
     }
+    /// What the statistics know this task by.
+    private var deed = 0, carries = false
     private func endMission() { clearNerves(); if mission != nil { Scratch.shared.forget() }; rut = Rut(); inHand = nil; frontedAt = -1e12; question = ""; heard = nil; musing = true; overthought = false; worked = ""; codeMem = "{}"; lastEffect = 0; deaf = 0; answered = 0; livelyAt = 0; actedAt = 0; dawdle = 0; words = []; mission = nil; memo = ""; rounds = 0; doneOnce = false; history = []; marked = 0; told = 0; barren = 0; seenLine = ""; grids = [:]; anchors = [] }
     private var clock: String { let s = Int((nowMs() - missionAt) / 1000); return s < 60 ? "\(s) 秒" : "\(s / 60) 分 \(s % 60) 秒" }
     /// What it has asked to think over before it writes the next commands.
@@ -679,7 +687,7 @@ import Vision
 
     private func finish(_ e: Int, _ s: String, _ p: Phase = .idle) {
         guard e == epoch else { return }
-        busy = false
+        busy = false; if s == "在听", p == .idle { Ledger.shared.drop(deed) } else { Ledger.shared.end(deed, p == .asking ? .asked : .done, asking ? nil : goalNow) }
         hold = .none; inbox.forEach { $0.side?.cancel() }; inbox = []; later = []; inRound = false; frozen = false; acted = false; rest()
         if mission != nil { Trace.shared.log("mission_end", ["rounds": rounds, "auto": nerves.reduce(0) { $0 + $1.fired }, "s": s, "sec": Int((nowMs() - missionAt) / 1000)]) }
         endMission(); cool()
@@ -900,14 +908,14 @@ import Vision
             // Thinks first only when it has asked to: that costs seconds. Going in circles, it varies its answer instead.
             let sent = alone.map { [msgs[0], $0] } ?? msgs, pore = deep, heat = barren >= 2 || dawdle >= 3 ? 0.8 : stuck || slipped ? 0.6 : 0
             slipped = false
-            let g = Task.detached(priority: .userInitiated) { [weak self] () throws -> Gen in
+            let g = Task.detached(priority: .userInitiated) { [weak self, deed] () throws -> Gen in
                 defer { feed.finish() }
-                return try await Brain.shared.stream(sent, think: pore, role: pore ? "deep" : "fast", heat: pore ? 0 : heat, onTail: { t in
+                return try await Ledger.$deed.withValue(deed) { try await Brain.shared.stream(sent, think: pore, role: pore ? "deep" : "fast", heat: pore ? 0 : heat, onTail: { t in
                     // Answers appear word by word, but not before the person has finished speaking.
                     guard t.hasPrefix("say \""), t.count > 6 else { return }
                     let part = String(t.dropFirst(5)).replacingOccurrences(of: "\\n", with: "\n").trimmingCharacters(in: CharacterSet(charactersIn: "\"\\"))
                     Task { @MainActor [weak self] in if let self, self.live(e), self.hold == .none { self.ui?.agent(say: part, more: true) } }
-                }) { feed.yield($0) }
+                }) { feed.yield($0) } }
             }
             gen = g
             let sentAt = step

@@ -201,7 +201,7 @@ final class Brain {
             let u = g.usage, guess = u.prompt == 0
             let size = guess ? msgs.reduce(0) { $0 + Int(Double($1.text.count) * 0.62) + ($1.image == nil ? 0 : 960) } : u.prompt
             Trace.shared.log("bill", ["in": size, "hit": guess ? -1 : u.cached, "out": guess ? Int(Double(g.text.count) * 0.7) : u.output, "est": guess, "why": why.rawValue, "model": who.model])
-            Meter.add(input: size, hit: guess ? -1 : u.cached, out: guess ? Int(Double(g.text.count) * 0.7) : u.output, by: Models.all.first { $0.id == who.id } ?? who)
+            Meter.add(input: size, hit: guess ? -1 : u.cached, out: guess ? Int(Double(g.text.count) * 0.7) : u.output, by: Models.all.first { $0.id == who.id } ?? who, wait: g.ttft)
         }
         var pending = ""
         var markup = Markup()

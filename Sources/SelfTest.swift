@@ -50,6 +50,16 @@ enum SelfTest {
         eq("wait gone \"Out of stock\" every 60 key cmd+r", .waitUntil([.gone("Out of stock")], every: 60, act: "key cmd+r")); eq("wait \"完成\" or \"失败\"", .waitUntil([.text("完成"), .text("失败")], every: 0, act: nil))
         do { let v = Wall(), t0 = 1e9; for k in 0..<8 { _ = v.ration(now: t0 + Double(k)) }; v.command(true, now: t0 + 10); v.dismissed(); v.command(false, now: t0 + 20); let a = v.ration(now: t0 + 30) > 0; v.command(true, now: t0 + 40); v.command(false, now: t0 + 50); t(a && v.ration(now: t0 + 60) == 0, "误触发一次，不放宽节流") }
         t(Aim.whole("给小王发消息，说我今天晚点到") && Aim.whole("告诉妈妈我周末不在") && !Aim.whole("给小王发消息说然后") && !Aim.whole("跟小王说到"), "说完了没有")
+        do {
+            let f = FileManager.default.temporaryDirectory.appendingPathComponent("dive-ledger-\(getpid()).json"), b = Ledger(f), n = Ledger.now, one = Ledger.Sum(n: 1, fresh: 100, cached: 900, out: 10, yuan: 0.01); defer { try? FileManager.default.removeItem(at: f) }
+            let a = b.begin("把桌面", at: n - 9000); b.bill(one, "m", for: a, at: n - 8900); b.end(a, .loose, at: n - 8800)
+            let same = b.begin("把桌面上的截图删掉", at: n - 8000); b.bill(one, "m", for: same, at: n - 7000); b.end(same, .aside, at: n - 6000)
+            let c = b.begin("打给 12345678", at: n - 5000); b.bill(one, "m", for: c, at: n - 4500); b.end(c, .done, at: n - 4000); _ = b.begin("", again: a, at: n - 3000); b.end(a, .done, at: n - 2000)
+            let x = b.begin("旁边人的话", at: n - 1500); b.bill(one, "m", for: x, at: n - 1400); b.drop(x); let q = b.begin("取消的", at: n - 1000); b.end(q, .stopped, at: n - 900); b.bill(one, "k", for: nil, at: n); b.flush()
+            let g = Ledger(f).digest(.month)
+            t(a == same && g.deeds.map(\.name) == ["打给 •••", "把桌面上的截图删掉"] && g.deeds.map(\.sum.n) == [1, 2] && g.all.n == 5 && g.rest.n == 2 && abs(g.deeds[1].spent - 3200) < 1 && g.models.count == 2, "每件事的用量，存了再读")
+        }
+        t(Ledger.tokens(9876) == "9,876" && Ledger.tokens(428_000) == "42.8 万" && Ledger.tokens(400_000) == "40 万" && Ledger.tokens(1_060_000_000) == "10.60 亿" && Ledger.money(.init(n: 2, blind: 2)) == "没填价格" && Ledger.money(.init(n: 1, yuan: 0.0123)) == "0.012 元" && Ledger.long(200_000) == "3 分 20 秒", "用量的写法")
         t(Safety.question("删除", ["a.png", "a.png", "b.png"], 11) == "删除选中的 11 个：a.png、b.png 等" && Safety.question("点击「删除」", ["合同.pdf"], 1) == "删除：合同.pdf" && Safety.question("删除", [], 0) == "删除选中的内容" && Safety.question("点击「全部删除」", [], 0) == "点击「全部删除」" && Safety.question("在微信发送：好", [], 1) == "在微信发送：好", "删除和发送前的问句")
         t(Hearing.near("打开克洛特的设置", ["Claude", "鹈鹕"]).first == "Claude" && Hearing.near("画一只提壶骑自行车", ["鹈鹕", "骆驼"]).first == "鹈鹕" && Hearing.near("今天天气不错", ["鹈鹕", "Claude"]).isEmpty, "按读音挑词")
         t(Hearing.agree("画一只提壶骑自行车", "画一只鹈鹕骑自行车", but: "鹈鹕") && !Hearing.agree("今天天气怎么样", "便笺怎么样鹈鹕", but: "鹈鹕") && !Hearing.agree("帮我把这个窗口关掉", "鹈鹕", but: "鹈鹕"), "重听只许换那一个词")

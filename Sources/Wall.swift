@@ -54,11 +54,15 @@ enum Meter {
         (Double(fresh) * price.fresh + Double(cached) * price.cached + Double(out) * price.out) / 1e6 * yuan * (busyHour(d) ? 2 : 1)
     }
     private static func day(_ d: Date) -> String { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f.string(from: d) }
-    static func add(input: Int, hit: Int, out: Int, by p: Profile = .deepseek) {
-        let h = hit < 0 ? input * 3 / 4 : hit, k = day(Date())
-        // Another service charges its own prices. When they are not known, that is said instead of guessing.
-        let known = p.genuine || p.inPrice != nil && p.outPrice != nil
-        let c = p.genuine ? cost(fresh: input - h, cached: h, out: out) : known ? (Double(input) * p.inPrice! + Double(out) * p.outPrice!) / 1e6 : 0
+    /// Another service charges its own prices. When they are not known, that is said instead of guessing.
+    static func charge(_ input: Int, _ hit: Int, _ out: Int, _ p: Profile, at d: Date = Date()) -> Double? {
+        if p.genuine { return cost(fresh: input - hit, cached: hit, out: out, at: d) }
+        guard let a = p.inPrice, let b = p.outPrice else { return nil }
+        return (Double(input) * a + Double(out) * b) / 1e6
+    }
+    static func add(input: Int, hit: Int, out: Int, by p: Profile = .deepseek, wait: Double = 0) {
+        let h = hit < 0 ? input * 3 / 4 : hit, k = day(Date()), paid = charge(input, h, out, p), known = paid != nil, c = paid ?? 0
+        Ledger.shared.bill(.init(n: 1, fresh: input - h, cached: h, out: out, yuan: c, blind: known ? 0 : 1, wait: wait, timed: wait > 0 ? 1 : 0), p.model, for: Ledger.deed)
         l.withLock {
             load(); spent += c
             let was = tally[k] ?? [0, 0]; tally[k] = [was[0] + 1, was[1] + c, (was.count > 2 ? was[2] : 0) + (known ? 0 : 1)]
@@ -67,6 +71,8 @@ enum Meter {
         }
     }
     private static func load() { if !loaded { loaded = true; if !Prefs.headless { tally = Prefs.d.dictionary(forKey: "meter") as? [String: [Double]] ?? [:] } } }
+    /// Requests and yuan for each of the last days.
+    static var days: [String: [Double]] { l.withLock { load(); return tally } }
     /// Requests and yuan, today and over the last 30 days.
     static var today: (n: Int, yuan: Double) { l.withLock { load(); let t = tally[day(Date())] ?? [0, 0]; return (Int(t[0]), t[1]) } }
     static var month: (n: Int, yuan: Double) { l.withLock { load(); return (Int(tally.values.map { $0[0] }.reduce(0, +)), tally.values.map { $0[1] }.reduce(0, +)) } }

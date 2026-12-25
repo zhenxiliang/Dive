@@ -175,11 +175,13 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     enum Page: String, CaseIterable, Identifiable {
-        case start = "开始使用", general = "通用", voice = "声音", apps = "应用", words = "词库与习惯", privacy = "隐私", cost = "花费"
+        case start = "开始使用", general = "通用", voice = "声音", apps = "应用", words = "词库与习惯", privacy = "隐私", cost = "用量"
         var id: String { rawValue }
-        var icon: String { switch self { case .start: "checklist"; case .general: "gearshape"; case .voice: "waveform"; case .apps: "square.grid.2x2"; case .words: "character.book.closed"; case .privacy: "hand.raised"; case .cost: "yensign.circle" } }
+        var icon: String { switch self { case .start: "checklist"; case .general: "gearshape"; case .voice: "waveform"; case .apps: "square.grid.2x2"; case .words: "character.book.closed"; case .privacy: "hand.raised"; case .cost: "chart.bar" } }
     }
-    var tall = 560.0
+    var tall = 640.0
+    /// How the page of figures opens.
+    var span = Ledger.Span.week, face = UsageView.Face.yuan, byModel = false, order = UsageView.Order.at, opened: Int?
     /// Turns the open window to another page.
     static let turn = PassthroughSubject<Page, Never>()
     /// Closes the window and starts listening.
@@ -228,7 +230,7 @@ struct SettingsView: View {
             Divider()
             Form { content }.formStyle(.grouped).scrollContentBackground(.hidden).task(id: page) { if page == .apps { await m.list() }; if page == .privacy { await m.findChats() } }
         }
-        .frame(width: 680, height: tall)
+        .frame(width: 860, height: tall)
         .onReceive(clock) { _ in m.refresh() }
         .onReceive(Self.turn) { page = $0 }
     }
@@ -444,12 +446,13 @@ struct SettingsView: View {
                 Button("选不给它看的应用") { page = .apps }
             }
         case .cost:
-            Section("花费") {
-                let t = Meter.today, a = Meter.month
-                LabeledContent("今天", value: "\(t.n) 次请求，\(Meter.say(t.yuan))")
-                LabeledContent("最近 30 天", value: "\(a.n) 次请求，\(Meter.say(a.yuan))")
+            UsageView(span: span, face: face, models: byModel, order: order, open: opened)
+            Section {
                 Picker("单个任务花到这么多就停下问我", selection: $m.taskLimit) { ForEach([0.5, 1, 2, 5, 10], id: \.self) { Text($0 < 1 ? "0.5 元" : "\(Int($0)) 元").tag($0) } }
-                Text(Meter.unpriced > 0 ? "其中 \(Meter.unpriced) 次用的模型没填价格，没算进金额。" : "金额按模型返回的用量估算，以它的账单为准。").foregroundStyle(.secondary)
+                HStack {
+                    Text("只存在这台 Mac 上，留 30 天。金额按模型返回的用量估算，以它的账单为准。" + (Meter.unpriced > 0 ? "有 \(Meter.unpriced) 次用的模型没填价格，没算进金额。" : "")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(); Button("清空任务记录") { Ledger.shared.clear() }
+                }
             }
             // DeepSeek's prices are known. Any other model's are for the person to say.
             ForEach([m.main, m.other].filter { !$0.genuine && !$0.title.isEmpty }, id: \.id) { PriceRows(f: $0) }
