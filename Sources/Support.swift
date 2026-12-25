@@ -180,7 +180,7 @@ enum Prefs {
         get { headless ? testDirect : d.stringArray(forKey: "direct") ?? [] }
         set { if headless { testDirect = newValue } else { d.set(newValue, forKey: "direct") } }
     }
-    static func sendsDirect(_ place: String) -> Bool { let l = direct; return l.contains("*") || l.contains { $0.lowercased() == place.lowercased() } }
+    static func sendsDirect(_ place: String?) -> Bool { let l = direct; return l.contains("*") || place.map { p in l.contains { $0.lowercased() == p.lowercased() } } == true }
     /// Real pointer use. Off: the physical mouse is never moved.
     static var borrowPointer: Bool {
         get { d.bool(forKey: "borrowPointer") }

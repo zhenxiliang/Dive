@@ -8,7 +8,7 @@
 
 用说话或打字操作 Mac 的桌面助手。它看着屏幕上的窗口，自己决定下一步，自己动手，看到结果再继续，直到做完。
 
-![版本](https://img.shields.io/badge/版本-0.27-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
+![版本](https://img.shields.io/badge/版本-0.28-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
 
 </div>
 
@@ -128,7 +128,7 @@
 
 **会先问你**：发送、删除、提交、发布、退出应用、在终端执行命令、更改系统设置。删除和发送前，会在浮条上写明有几个、叫什么，或要发的内容。你说了不，同一件事不会再问。
 
-**可以改成不问**：发消息、删除、执行命令、改系统设置和公开发帖，在“设置 → 隐私”里分别打开，默认全部关闭。打开后也只在你自己说了要做时才直接做；群发、永久删除、危险命令和安全设置仍然会问；同一次任务里删过一次后，再删别的也会问。
+**可以改成不问**：发消息、删除、执行命令、改系统设置和公开发帖，在“设置 → 隐私”里分别打开，默认全部关闭。“发消息”打开后直接发，不再问；你说了先别发的会等你，只让它看的不会代你回复。另外几项打开后，也只在你自己说了要做时才直接做。群发、永久删除、危险命令和安全设置仍然会问；同一次任务里删过一次后，再删别的也会问。
 
 **不会代做**：付款、转账、证券下单、输入密码和验证码、通过真人验证。
 

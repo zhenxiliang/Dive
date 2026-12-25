@@ -14,7 +14,7 @@ enum Safety {
         var key: String { self == .send ? "*" : "#" + rawValue }
         var title: String { switch self { case .send: "发消息"; case .erase: "删除"; case .run: "在终端执行命令"; case .settings: "改系统设置"; case .post: "公开发帖和评论" } }
         var still: String { switch self {
-            case .send: "群发、转发和发红包仍然会问。"
+            case .send: "打开后直接发，不再问。你说了先别发的，还是会等你。群发和发红包仍然会问。"
             case .erase: "永久删除、清空废纸篓、格式化和删除账号仍然会问。"
             case .run: "sudo、rm -rf、强制推送这类危险命令仍然会问。"
             case .settings: "防火墙、密码、远程登录和隐私权限这类安全设置仍然会问。"
@@ -73,7 +73,25 @@ enum Safety {
         }
     }
     /// The word in a request that calls for a yes before clicking a spot nobody can name.
-    static func risk(in s: String) -> String? { let l = wanted(s.lowercased()); return risky.first { hit(l, $0) } ?? wishes.first { l.contains($0) } }
+    /// `free`: messages, or posts, that go out without asking anyway. Words for those do not count then, others still do.
+    static func risk(in s: String, free: Set<Kind> = []) -> String? {
+        let l = wanted(s.lowercased()), out = (free.contains(.send) ? sending : []).union(free.contains(.post) ? posting : [])
+        return risky.first { !out.contains($0) && hit(l, $0) } ?? wishes.first { !out.contains($0) && l.contains($0) }
+    }
+    private static let sending: Set<String> = ["发送", "转发", "send", "发给", "发个", "发一", "发条", "发消息", "发微信", "发短信", "发邮件", "回复", "回他", "回她", "回个"]
+    private static let posting: Set<String> = ["发布", "发表", "post", "publish", "发朋友圈", "评论", "留言", "发个", "发一", "发条", "回复"]
+    /// They said themselves that it is not to go out yet. "Not to Wang, to Li" does go out.
+    static func holdsBack(_ said: String) -> Bool {
+        let l = said.lowercased(), go = "(急着|马上|直接|真的|就|要)?\\s*(发|回复|回他|回她|转|send|reply|forward)"
+        if l.range(of: "(先别|先不要|先不|暂时不|暂时别|don't .{0,12}yet)\\s*" + go, options: .regularExpression) != nil { return true }
+        if ["让我看", "给我看过", "我看一眼", "我确认", "等我说发", "写好放着", "放在输入框", "草稿"].contains(where: { l.contains($0) }) { return true }
+        return l.range(of: "(别|不要|不用|不许|don't|do not)\\s*" + go, options: .regularExpression) != nil && !meansToSend(said)
+    }
+    /// They asked to be told something and nothing else: what stands in a message or on a page is no reason to write back.
+    static func onlyLooks(_ said: String) -> Bool {
+        !meansToSend(said) && said.range(of: "看看|看一下|看下|看一眼|读|念给|总结|说了什么|说了啥|有没有|有什么|有哪些|查一下|查查|翻译|讲讲", options: .regularExpression) != nil
+            && said.range(of: "写|说一|说声|说句|回|发|输入|打字|问|告诉|通知|聊|招呼|祝|答应|拒绝|约|请他|请她|reply|send|write|tell", options: .regularExpression) == nil
+    }
 
     static func label(_ name: String, role: String, app: String) -> Verdict {
         let n = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -107,7 +125,7 @@ enum Safety {
         guard n.range(of: "红包|付款|支付|转账|账号|账户|帐号|永久|彻底|清空|全部|所有|account|permanent|\\ball\\b|[¥$€]", options: .regularExpression) == nil else { return nil }
         let hits = Set(risky.filter { hit(n, $0) }), erase: Set<String> = ["删除", "删掉", "移除", "废纸篓", "delete", "remove", "move to trash"], post: Set<String> = ["发布", "发表", "post", "publish"]
         if hits.isEmpty { return nil }
-        return hits.isSubset(of: erase) ? .erase : hits.isSubset(of: post) ? .post : nil
+        return hits.isSubset(of: erase) ? .erase : hits.isSubset(of: post) ? .post : hits == ["转发"] ? .send : nil
     }
     /// Settings that keep others out.
     static func guards(_ name: String) -> Bool { name.lowercased().range(of: "防火墙|密码|filevault|加密|远程|共享|隔空|辅助功能|录屏|录制|麦克风|摄像头|相机|定位|完全磁盘|输入监控|自动化|隐私|安全|锁定|触控 id|面容|登录|查找|开发者|允许|firewall|password|remote|sharing|accessibility|privacy|security|lock|touch id|login|find my|developer|allow", options: .regularExpression) != nil }

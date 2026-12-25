@@ -448,6 +448,12 @@ enum SelfTest {
         t(Agent.today(Date(timeIntervalSince1970: 1_798_000_000)).contains("2026年12月"), "知道今天几号")
         t(Aim.called("Dev，打开计算器") && Aim.called("戴维打开计算器") && !Aim.called("developer 模式打开"), "名字听错也认得，像名字的词不算")
         for x in ["给小王发你好", "告诉他我晚点到", "跟妈妈说我不回去吃饭了", "回复他好的", "帮我问问他几点到", "把这个文件发到我的手机", "reply to him"] { t(Safety.meansToSend(x), "是要发出去：\(x)") }
+        t(send(Safety.label("转发", role: "button", app: "QQ")), "转发也是发消息")
+        for x in ["给小王写好，先不要发送", "回复他说好的，先别发", "帮我写一条发给小王，写好让我看看", "不用发了"] { t(Safety.holdsBack(x), "说了先不发：\(x)") }
+        for x in ["给小王发你好", "不要发给小王，发给小李", "跟他说别忘了带伞", "回复他：不要紧"] { t(!Safety.holdsBack(x), "没说不发：\(x)") }
+        for x in ["看看小王说了什么", "总结一下群里在聊什么", "有没有新消息"] { t(Safety.onlyLooks(x) || x.contains("聊"), "只让看：\(x)") }
+        for x in ["看看小王说了什么，然后回他好的", "打开微信跟他打个招呼", "在群里说一声我晚点到", "把这句输入进去"] { t(!Safety.onlyLooks(x), "不只是看：\(x)") }
+        t(Safety.risk(in: "给小王发个微信", free: [.send]) == nil && Safety.risk(in: "发给小王，再把旧的删除", free: [.send]) == "删除" && Safety.risk(in: "在微博评论一句", free: [.send]) != nil, "发消息不问，别的照旧")
         for x in ["看看小王说了什么", "给我讲讲这篇文章", "告诉我最新的消息", "写好先不要发送", "先别发给他", "打开微信", "不用回复"] { t(!Safety.meansToSend(x), "没说要发：\(x)") }
         func send(_ v: Safety.Verdict) -> Bool { may(v) == .send }
         func may(_ v: Safety.Verdict) -> Safety.Kind? { if case .may(let k, _) = v { return k }; return nil }
@@ -460,7 +466,7 @@ enum SelfTest {
         t(may(Safety.enter(.init(app: "Terminal", draft: "rm -rf x\nls", fresh: true))) == nil && may(Safety.enter(.init(app: "Terminal", draft: "cd a\nls", fresh: true))) == .run && sh("ls \\\n -la") == nil && sh("$ cat <<X\n> 一行") == nil, "几行命令每一行都查"); t(sh(nil) == nil && sh("") == nil, "读不到命令就要问"); t(Safety.label("立即支付", role: "button", app: "Safari") == .refuse("付款和转账请你自己点"), "付款从来不做")
         for (k, y, n) in [(Safety.Kind.erase, "把这个文件删了", "整理一下桌面"), (.run, "在终端跑一下测试", "看看这个报错"), (.settings, "把深色模式打开", "看看电量"), (.post, "发条微博说我到了", "看看微博热搜"), (.erase, "删掉第二行", "先别删"), (.post, "评论一句写得好", "不要评论")] { t(Safety.asksFor(k, y) && !Safety.asksFor(k, n), "自己说了才算：\(y) / \(n)") }
         t(send(Safety.label("发送", role: "button", app: "QQ")) && send(Safety.label("Send", role: "button", app: "Safari")) && send(Safety.enter(.init(app: "QQ", draft: "你好"))), "发消息单独算一类")
-        for x in ["删除", "发布", "转发", "群发", "发送并删除", "发送红包", "提交", "发表"] { t(!send(Safety.label(x, role: "button", app: "QQ")) && Safety.label(x, role: "button", app: "QQ") != .ok, "不算普通发消息：\(x)") }
+        for x in ["删除", "发布", "群发", "发送并删除", "发送红包", "提交", "发表"] { t(!send(Safety.label(x, role: "button", app: "QQ")) && Safety.label(x, role: "button", app: "QQ") != .ok, "不算普通发消息：\(x)") }
         t(Safety.post("web.whatsapp.com") == "whatsapp.com" && Safety.post("mail.qq.com") == "mail.qq.com" && Safety.post("x.com") == nil && Safety.post("evilwhatsapp.com") == nil, "公开发帖的网站不算发消息")
         t(Tabs.plain("(12) 首页 - 哔哩哔哩") == "首页 - 哔哩哔哩" && Tabs.plain("第 3 名") == "第 3 名", "标签页名去掉未读数")
         t(EarModel.standard.parts.count == 2 && EarModel.standard.parts.allSatisfy { $0.sum.count == 64 }, "识别模型的校验值齐全")

@@ -1491,8 +1491,10 @@ import Vision
             // Nothing stands in the field, and what did has just gone out, with nothing else put there since: there is nothing to send, or to ask about.
             if k == .send || k == .post, draft.isEmpty, !posted.isEmpty, field(target)?.isEmpty == true { return .fail("没有点：输入框是空的，「\(posted.oneLine.clipped(24))」刚才已经发出去了，再点也没有东西可发。写 done") }
             if k == .send, let stop = await settled(e) { return stop }
-            let open = k == .send ? here.map(Prefs.sendsDirect) == true : Prefs.direct.contains(k.key), words = goalNow + "\n" + (job?.goal ?? "")
-            let asked = open ? await meant(k, words) : false
+            let words = goalNow + "\n" + (job?.goal ?? ""), open = k == .send ? Prefs.sendsDirect(here) && !Safety.holdsBack(words) : Prefs.direct.contains(k.key)
+            if k == .send, Prefs.sendsDirect(here), Safety.onlyLooks(goalNow), job == nil { return .fail("用户只让看，没让发，这条没有发。不要写也不要发；看完把内容告诉用户") }
+            // Messages: the switch is the answer, given once and for all. The rest only where they asked for it themselves.
+            let asked = open ? k == .send ? true : await meant(k, words) : false
             // Leave to delete without asking is leave to do it once for what was said. What is still there afterwards was not meant.
             let second = k == .erase && !erased.isEmpty
             func free() -> Bool { if second { return false }; return k == .send && here.map(granted.contains) == true || open && (asked || Safety.asksFor(k, goalNow + "\n" + (job?.goal ?? ""))) }
@@ -1514,6 +1516,13 @@ import Vision
             return no
         case .confirm(let s): return await ask(s, always: nil, e)
         }
+    }
+    /// What goes out here without asking.
+    private func freely() async -> Set<Safety.Kind> {
+        guard !Prefs.direct.isEmpty else { return [] }
+        var l: Set<Safety.Kind> = Prefs.direct.contains(Safety.Kind.post.key) ? [.post] : []
+        if Prefs.sendsDirect(await place()), !Safety.holdsBack(goalNow + "\n" + (job?.goal ?? "")) { l.insert(.send) }
+        return l
     }
     /// Whether the person asked for this themselves. There are more ways to say it than any list of words holds, so the model is asked,
     /// and shown nothing but what the person said: no page can talk its way in.
@@ -1856,7 +1865,7 @@ import Vision
             if mission == nil, el == nil, let why = rut.blocked(q, now: nowMs(), look: was) { return .ok(why) }
             var verdict = Safety.label(label, role: role, app: appName())
             // Nothing readable at the spot: let the request itself decide whether to ask.
-            if verdict == .ok, el == nil, label.isEmpty, !Self.blank(small(), q), mission == nil || Safety.isChat(appName()), let w = Safety.risk(in: goalNow + "\n" + (job?.goal ?? "")) { verdict = .confirm("点击画面上圈出的位置（你的要求涉及「\(w)」）") }
+            if verdict == .ok, el == nil, label.isEmpty, !Self.blank(small(), q), mission == nil || Safety.isChat(appName()), let w = Safety.risk(in: goalNow + "\n" + (job?.goal ?? ""), free: await freely()) { verdict = .confirm("点击画面上圈出的位置（你的要求涉及「\(w)」）") }
             if verdict == .ok, label.isEmpty, role != "text", Safety.isMoney(appName()) { verdict = .confirm("点击\(appName())里圈出的位置（看不出它是什么按钮）") }
             if verdict != .ok, el == nil { ui?.cursor(to: pt, label: label.clipped(14), tap: false) }
             let had = !draft.isEmpty && verdict != .ok && field(pid)?.contains(draft.prefix(12)) == true
@@ -2844,6 +2853,8 @@ import Vision
         epoch += 1
         let e = epoch
         busy = true; goalNow = goal
+        // Every script is as if they had just spoken.
+        if !reuse { refused = []; erased = []; unsent = false }
         defer { busy = false; set("在", .idle) }
         if let name { guard let r = Apps.running(name) else { return ["没有找到应用 \(name)，什么都没做"] }; target = r.processIdentifier; targetWindow = nil } else if Prefs.headless { return ["测试必须指明应用"] } else if let f = front() { target = f }
         var seen: Seen

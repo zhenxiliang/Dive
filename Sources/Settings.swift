@@ -423,7 +423,7 @@ struct SettingsView: View {
             }
         case .privacy:
             Section("不用问我，直接做") {
-                Text("开了以后，只在你自己说了要做的时候才直接做；它自己想做的，还是会问。付款和转账它从来不做，都留给你自己点。").fixedSize(horizontal: false, vertical: true)
+                Text("“发消息”打开后就不再问，直接发。另外几项打开后，只在你自己说了要做的时候才直接做；它自己想做的，还是会问。付款和转账它从来不做，都留给你自己点。").fixedSize(horizontal: false, vertical: true)
                 ForEach(Safety.Kind.allCases, id: \.self) { k in
                     Toggle(isOn: Binding(get: { m.direct.contains(k.key) }, set: { m.direct = $0 ? m.direct + [k.key] : m.direct.filter { $0 != k.key } })) {
                         Text(k.title)
