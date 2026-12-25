@@ -7,7 +7,9 @@ mkdir -p build
 # 测试通道只编进测试版，正式版里没有。
 APP=build/stage/Dive.app; F=(-D DEV)
 [ "$1" = release ] && { APP=build/release/Dive.app; F=(); }
-swiftc -swift-version 5 -parse-as-library -O $F -target arm64-apple-macosx26.0 -o build/Dive.new Sources/*.swift
+# QUICK=1 只为试改动：不优化，编得快。打包和正式测试不用它。
+O=(-O); [ -n "$QUICK" ] && [ "$1" != release ] && O=(-Onone -wmo -num-threads 8)
+swiftc -swift-version 5 -parse-as-library $O $F -target arm64-apple-macosx26.0 -o build/Dive.new Sources/*.swift
 mkdir -p $APP/Contents/MacOS
 cp Info.plist $APP/Contents/Info.plist
 # 测试版不进程序坞，也不抢前台。
@@ -29,7 +31,7 @@ if [ ! -x $E ] || [ Listener/listener.cpp -nt $E ]; then
 fi
 mkdir -p $APP/Contents/Helpers/Ears
 for f in Listener/lib/*.dylib $E; do t=$APP/Contents/Helpers/Ears/${f:t}; [ $t -nt $f ] || { cp $f $t; codesign --force --sign "Dive Local Signing" --identifier local.dive.ears.${f:t:r} $t; }; done
-cp Listener/NOTICE.md $APP/Contents/Resources/语音识别说明.md; cp Listener/LICENSE-llama.cpp $APP/Contents/Resources/
+cp Listener/NOTICE.md $APP/Contents/Resources/语音识别说明.md; cp Listener/LICENSE-llama.cpp Listener/LICENSE-Qwen3-ASR $APP/Contents/Resources/
 # 声纹模型（来源和授权见 Models/NOTICE.md）。
 mkdir -p $APP/Contents/Resources/Voiceprint && rsync -a --delete Models/ $APP/Contents/Resources/Voiceprint/
 # 加固运行时：别的程序不能把代码塞进来借用 Dive 的权限。

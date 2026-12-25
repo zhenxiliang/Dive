@@ -8,7 +8,7 @@
 
 用说话或打字操作 Mac 的桌面助手。它看着屏幕上的窗口，自己决定下一步，自己动手，看到结果再继续，直到做完。
 
-![版本](https://img.shields.io/badge/版本-0.21-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
+![版本](https://img.shields.io/badge/版本-0.22-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
 
 </div>
 
@@ -31,15 +31,16 @@
 ### 语音和对话
 
 - 语音识别全部在本机完成，声音不离开这台 Mac
-- 可在设置里下载 Qwen3-ASR 0.6B（1.0 GB），应用名和英文名听得更准；下载源有 Hugging Face 和魔搭，自动选快的，断了接着下
-- 没有下载、正在启动或出现故障时，自动改用系统自带的听写
+- 使用 Qwen3-ASR 0.6B，安装包里已经带着，装好就能用；缺了会自动从 Hugging Face 或魔搭补下，流量网络下不会自动下载，也可以在设置里删除
+- 模型正在启动或出现故障时，自动改用系统自带的听写
 - 录一次声纹后只响应主人；任何人喊停都会停
 - 说到一半就开始执行已经明确的部分，有后果的动作等说完再做
 - 分几句说的一件事会合在一起理解；前面没听懂的，后面说清楚了会一起捡起来
 - 口述消息时等你说完再发，可以连着发几条，也可以接着补充
 - 做事途中可以提问、补充、更正，手上的事不中断
 - 中途插入的急事先做，做完自动回到原来的任务
-- 热词库自动收录已安装的应用和常用词，支持手动纠正
+- 个人词库：自动收录已安装的应用和常用词，记住你纠正过的词，可以查看、添加和删除
+- 旁边在放视频时，连着的外放声不当成指令；你一开口就单独听你说的
 - 记住你说过的长期习惯，可随时查看和删除
 
 ### 执行
@@ -52,12 +53,14 @@
 - 识别规则网格，逐格读出内容
 - 看不清的小字按屏幕原始清晰度放大再读
 - 模型可以为当前场景建立、修改和删除本机反射，由本机在几十毫秒内响应；每次动手前重新检查，需要确认的事不做，换了窗口就停
+- 说“……了告诉我”时由本机盯着画面，等待期间不请求模型；需要刷新的网页会按时刷新
 - 需要计算时在隔离进程里运行代码，不能联网，也不能读取文件
 - 含义明确的简单指令由本机直接执行，不请求模型
 
 ### 画图和讲解
 
-- 圈出控件、画箭头、给文字划线或涂荧光色，窗口移动、页面滚动时跟着走
+- 圈出控件、画箭头、给文字划线或涂荧光色，窗口移动、页面滚动时跟着走；网页里还没滚到的文字也能一次划好
+- 译文和注释贴在对应的词旁边
 - 画示意图、插画、表格和图表；画好的可以接着改、单独擦掉一样，或全部清掉
 - 图表由本机按数字的比例画；数字要在看过的页面或你说的话里出现过，查不到出处的会标明“没有核实”
 - 可以一步步教你操作：圈出一步，等你自己点完再教下一步，点错了会告诉你；等待时不请求模型
@@ -71,6 +74,11 @@
 - 可以持续运行，直到指定的结果出现
 - 连着做很多件不同的事时，记得前面查到的结果，两小时内可以直接问
 - 发现自己在原地打转会换办法；长时间没有进展会停下说明原因
+
+### 更新
+
+- 在“设置 → 通用”里一键换上新版，权限、密钥和词库都保留；0.21 及更早的版本需要手动下载安装一次
+- 只接受同一签名、下载完整、版本更新的安装包，装不上时保留原来的版本
 
 ### 模型和花费
 
@@ -117,6 +125,7 @@
 | 做过的事 | 最近两小时的指令和结果只留在内存里，执行新任务时可能随指令发送，退出后清空 |
 | 习惯和词库 | 保存在本机；执行任务时，习惯和用得上的纠正会随指令发送 |
 | API Key | 保存在本机钥匙串，只交给同一签名的 Dive |
+| 检查更新 | 每天最多一次向 GitHub 查询最新版本号，不附带你的任何内容；可以在设置里关闭，点了更新才会下载 |
 | 运行记录 | 只在本机保留 7 天，不含截图、密钥和代你输入的文字 |
 
 没有指令时，不发送任何画面，任务结束后屏幕捕捉会自动停止。露出密码框的窗口不截图。每个应用是否允许查看，由你在设置里决定，模型无法更改。
@@ -124,6 +133,7 @@
 ## 已知限制
 
 - 两个人同时说话时，声音无法分开
+- 外放开得很响时，视频里的话仍可能被当成有人在说；声音特别轻时可能听不到
 - 窗口被完全遮住或在其他桌面空间时，部分应用会停止刷新，需要短暂把窗口露出来
 - 少数应用只接受真实鼠标，需要在你同意后临时借用
 - 有些应用不提供控件信息，删除和发送前可能圈不出来，但仍然会问
@@ -148,7 +158,7 @@ build/DiveCheck --headless --selftest
 |---|---|
 | `./build.sh` | 编译测试版到 `build/stage` |
 | `./build.sh release` | 编译正式版到 `build/release` |
-| `./package.sh` | 编译、自检，并生成 `dist/` 里的安装包 |
+| `./package.sh` | 编译、自检，并生成 `dist/` 里的安装包和更新包；需要先在 Dive 里下载好识别模型 |
 | `./package.sh install` | 同上，并替换“应用程序”中的 Dive |
 
 ## 项目结构
@@ -158,13 +168,15 @@ build/DiveCheck --headless --selftest
 | `Sources/Agent.swift`、`Job.swift` | 执行循环、长任务和断点续做 |
 | `Sources/Brain.swift`、`Models.swift` | 模型请求与接入 |
 | `Sources/Voice.swift`、`Listener.swift` | 听写，管理和下载识别模型 |
+| `Sources/Hotwords.swift`、`Hearing.swift` | 个人词库，按读音纠正 |
 | `Sources/Ear.swift`、`Aim.swift` | 判断一句话是不是指令 |
 | `Sources/Voiceprint.swift`、`Enroller.swift` | 声纹录入与识别 |
 | `Sources/Capture.swift`、`AX.swift`、`Tabs.swift`、`Board.swift` | 画面捕捉、控件读取、已开的标签页、网格识别 |
 | `Sources/Input.swift`、`Chase.swift`、`Effects.swift` | 后台输入、目标跟踪、动作结果判断 |
 | `Sources/Nerve.swift`、`Reflex.swift`、`Scratch.swift` | 本机反射和隔离运行的代码 |
 | `Sources/Safety.swift`、`Wall.swift`、`Veil.swift` | 动作确认、发送关卡、敏感内容保护 |
-| `Sources/Ink.swift`、`Svg.swift` | 屏幕上的画和标注、图表和表格 |
+| `Sources/Ink.swift`、`Svg.swift`、`Script.swift` | 屏幕上的画和标注、图表和表格、网页文字定位 |
+| `Sources/Update.swift` | 应用内更新 |
 | `Sources/HUD.swift`、`Bubble.swift`、`Settings.swift` | 浮条、气泡和设置界面 |
 | `Keeper/` | 独立的密钥保管程序 |
 | `Listener/` | 独立的语音识别程序和 llama.cpp 运行库 |
@@ -186,4 +198,4 @@ build/DiveCheck --headless --selftest
 
 `Models/FBank.mlmodelc` 和 `Models/Embedding.mlmodelc` 不适用上述协议，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 提供，本项目未进一步修改。相关引用见[原模型说明](https://huggingface.co/FluidInference/speaker-diarization-coreml#citations)。
 
-`Listener/include` 和 `Listener/lib` 是 llama.cpp 的官方文件，按 [MIT](Listener/LICENSE-llama.cpp) 提供。Qwen3-ASR 按 Apache-2.0 提供，不在仓库和安装包里，由使用者自行下载。
+`Listener/include` 和 `Listener/lib` 是 llama.cpp 的官方文件，按 [MIT](Listener/LICENSE-llama.cpp) 提供。Qwen3-ASR 按 [Apache-2.0](Listener/LICENSE-Qwen3-ASR) 提供，未作修改，随安装包分发，不在仓库里。

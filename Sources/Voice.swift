@@ -305,7 +305,7 @@ import Speech
         text = s
         changedAt = nowMs(); lulled = false
         if paused { paused = false; on?(.resumed(uid)) }
-        if !text.isEmpty { on?(.partial(self.now)) }
+        if !text.isEmpty, !behind { on?(.partial(self.now)) }
     }
     private func fresh() { covered = 0; asked = 0; answered = true; alone = false; full = false; closing = 0; order += 1 }
     private enum Pass { case onward, last }
@@ -319,7 +319,7 @@ import Speech
         if pass == .last { closing = to }
         let mine = order, id = uid, t0 = nowMs()
         Task { [weak self] in
-            let h = await Listener.shared.read(sound, context: Listener.context, draft: draft)
+            let h = await Listener.shared.hear(sound, draft: draft, thorough: pass == .last)
             guard let self, self.running, mine == self.order, id == self.uid, !self.rough.isEmpty else { return }
             self.answered = true
             guard let h else { self.giveUp(); return }
@@ -350,7 +350,7 @@ import Speech
         let u = judged(Utterance(id: uid, at: began, text: text.folded.isEmpty ? rough : text))
         guard better, covered < meter.end else { return { u } }
         let sound = tape.cut(from, clock)
-        return { guard let h = await Listener.shared.read(sound, context: Listener.context) else { return u }; var v = u; v.text = h.text; v.words = []; return v }
+        return { guard let h = await Listener.shared.hear(sound, thorough: true) else { return u }; var v = u; v.text = h.text; v.words = []; return v }
     }
     private func tick() {
         let (lv, loud) = meter.now
@@ -364,9 +364,12 @@ import Speech
         }
         on?(.level(lv))
         let quiet = nowMs() - loud
+        // Somebody speaks up while a film has been talking: what they say is a sentence of its own, not the end of the film's.
+        if hushed, quiet < 120, !voiceless { let at = meter.end; Trace.shared.log("spoke_up"); discard(); cut = CMTime(seconds: max(0, at - 0.45), preferredTimescale: 16000) }
+        hushed = voiceless && clock - from > 1.5 && !rough.folded.isEmpty
         keepUp(quiet)
         let whole = better ? covered >= meter.end : true
-        if quiet > Self.lullMs, whole, !lulled, !paused, !text.folded.isEmpty, better || nowMs() - changedAt > 30 { lulled = true; on?(.lull(judged(now))) }
+        if quiet > Self.lullMs, whole, !behind, !lulled, !paused, !text.folded.isEmpty, better || nowMs() - changedAt > 30 { lulled = true; on?(.lull(judged(now))) }
         if quiet < 60, lulled, !paused { lulled = false }
         if quiet < 90 { flushed = false }
         guard loud > 0 else { return }
@@ -386,7 +389,7 @@ import Speech
         // A pause only opens and looks, so the quick reading will do; the end of a sentence waits for the closing one.
         let steady = better ? whole : flushed || nowMs() - flushAt > 700
         let settled = better ? whole && (full && (answered || quiet > 760) || quiet > 900) : steady
-        if steady && !paused && quiet > Self.pauseMs && still > 40 { paused = true; on?(.pause(judged(now))) }
+        if steady && !paused && !behind && quiet > Self.pauseMs && still > 40 { paused = true; on?(.pause(judged(now))) }
         // The second rule covers rooms too noisy for the silence rule.
         // A message being dictated has pauses for breath in it.
         let wait = Talk.isDangling(text) ? 1700 : Safety.meansToSend(text) ? 1200 : Self.endMs
@@ -395,10 +398,19 @@ import Speech
     }
     /// Closes the utterance; later results that belong to it are ignored.
     private func end() {
-        let u = judged(now)
+        let u = judged(now), far = voiceless
+        if far { faint = nowMs() - faintAt > 20_000 ? 1 : faint + 1; faintAt = nowMs() } else { faint = 0 }
         discard()
+        // A film or music in the room: sentence upon sentence, none of them with a voice at the microphone. One or two may be somebody speaking
+        // softly, and are let through; real requests do not come later than that in such a row.
+        if faint > 2 { Trace.shared.log("backdrop", ["len": u.text.count]); return }
         on?(.final(u))
     }
+    /// How many sentences in a row came without a voice being heard at the microphone.
+    private var faint = 0, faintAt = -1e12, hushed = false
+    /// Words were made out, but nothing as loud as a voice nearby has been heard since they began.
+    private var voiceless: Bool { nowMs() - meter.now.1 > max(0, clock - from) * 1000 + 400 }
+    private var behind: Bool { faint > 1 && nowMs() - faintAt < 20_000 && voiceless }
     /// Drops what was heard so far, e.g. after a spoken "stop".
     func discard() {
         // What the better model has read is done with, even if the system's words for it are still on their way.

@@ -99,8 +99,15 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         return 0
     }
+    #if DEV
+    /// Tests: as if the window were hidden behind others.
+    nonisolated(unsafe) static var alone = false
+    #endif
     static func area(pid: pid_t, window w: AXUIElement) -> (crop: CGRect, solo: CGWindowID) {
         let id = AX.windowID(w), f = AX.rect(w)
+        #if DEV
+        if alone { return (f, id) }
+        #endif
         if !visible(id) { return (f, id) }
         return (crop(pid: pid, window: f, full: AX.bool(w, "AXFullScreen")), 0)
     }
@@ -120,7 +127,10 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
             if solo != 0 {
                 guard let w = content.windows.first(where: { $0.windowID == solo }) else { return }
                 await stop()
+                // A single window always keeps its proportions. In a picture of other proportions that leaves a black strip, and everything
+                // further down is taken for lying lower than it does. So it is taken as it is, and stretched when it is looked at.
                 let c = Self.config(crop, crop); c.sourceRect = .zero; c.includeChildWindows = false
+                let k = min(CGFloat(c.width) / crop.width, CGFloat(c.height) / crop.height); c.width = max(2, Int((crop.width * k).rounded())); c.height = max(2, Int((crop.height * k).rounded()))
                 let st = SCStream(filter: SCContentFilter(desktopIndependentWindow: w), configuration: c, delegate: self)
                 try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
                 lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = solo; buffer = nil; strip = [] }
@@ -221,8 +231,11 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard self.pid == pid, let b = buffer, abs(bufferCrop.width - crop.width) < 2, abs(bufferCrop.minX - crop.minX) < 2, abs(bufferCrop.minY - crop.minY) < 2 else { return nil }
                 return (b, bufferCrop, bufferAt)
             }
-            if let (b, c, t) = hit, let j = Self.jpeg(CIImage(cvPixelBuffer: b)) {
-                return Shot(jpeg: j, crop: c, size: CGSize(width: CVPixelBufferGetWidth(b), height: CVPixelBufferGetHeight(b)), look: Reflex.small(b), at: t)
+            if let (b, c, t) = hit {
+                let own = CGSize(width: CVPixelBufferGetWidth(b), height: CVPixelBufferGetHeight(b)), want = Self.outSize(c), odd = abs(own.height - want.height) > 2 || abs(own.width - want.width) > 2
+                var i = CIImage(cvPixelBuffer: b); if odd { i = i.transformed(by: CGAffineTransform(scaleX: want.width / own.width, y: want.height / own.height)) }
+                guard let j = Self.jpeg(i) else { continue }
+                return Shot(jpeg: j, crop: c, size: odd ? want : own, look: Reflex.small(b), at: t)
             }
             try? await Task.sleep(for: .milliseconds(25))
         }

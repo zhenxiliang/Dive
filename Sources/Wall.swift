@@ -11,7 +11,10 @@ final class Wall: @unchecked Sendable {
     private(set) var held = 0
 
     /// Open from the moment a command is taken until it is finished or stopped.
-    func command(_ on: Bool, now: Double = nowMs()) { l.withLock { if open && !on { closedAt = now }; open = on; if on { asking = false } } }
+    /// What has just been begun was not meant for Dive after all: no reason to listen more closely than before.
+    private var vain = false
+    func dismissed() { l.withLock { vain = true } }
+    func command(_ on: Bool, now: Double = nowMs()) { l.withLock { if open && !on { if !vain { closedAt = now }; vain = false }; open = on; if on { asking = false } } }
     /// Dive has put a question to the person: any short answer counts.
     func question() { l.withLock { asking = true } }
     /// Something was just said, and may be asked about for a few seconds.

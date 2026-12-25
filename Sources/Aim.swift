@@ -80,6 +80,8 @@ import Foundation
                 // "跟妈妈说" and then the words themselves: they are for her, not for whoever was written to before.
                 if yes, let l = past.indices.last, !which.contains(l), now - past[l].at < 12_000, Safety.opensMessage(past[l].s), !Safety.meansToSend(s), Self.rule(s) != .task { which.append(l) }
                 carried[s.folded] = which.isEmpty ? nil : which.sorted().map { past[$0].s }
+                // What was heard before was taken for a beginning. This goes on with it, so the beginning belongs to it.
+                if on, let l = past.indices.last, !which.contains(l), now - past[l].at < 12_000, waits.contains(past[l].s.folded) { which.append(l); carried[s.folded] = which.sorted().map { past[$0].s } }
                 viewed[s.folded] = past.map(\.at)
                 if on { onward.insert(s.folded) } else { onward.remove(s.folded) }
                 if a.hasPrefix("等"), !yes { waits.insert(s.folded) } else { waits.remove(s.folded) }
@@ -92,7 +94,9 @@ import Foundation
     /// Says both who it is for and what: there is nothing left to wait for.
     nonisolated static func whole(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: CharacterSet(charactersIn: " 。，、！？!?.,"))
-        return Safety.meansToSend(t) && !Safety.opensMessage(t) && !Talk.isDangling(t) && t.range(of: "(说|讲|告诉|通知|回复|转告|：|:).{4,}$", options: .regularExpression) != nil
+        guard Safety.meansToSend(t), !Safety.opensMessage(t), let r = t.range(of: "(说|讲|告诉|通知|回复|转告|：|:).{4,}$", options: .regularExpression) else { return false }
+        // "说我今天晚点到" is all there is to say; only after a few words does such an ending mean that something is missing.
+        return !Talk.isDangling(t) || t.distance(from: r.lowerBound, to: r.upperBound) >= 6 && ["到", "在", "给", "去", "来", "要"].contains { t.hasSuffix($0) }
     }
     /// Letters, because the list is full of numbers already: how long ago each was said.
     private nonisolated static let tags = Array("ABCDEFGH")

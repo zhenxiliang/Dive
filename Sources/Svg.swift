@@ -3,7 +3,7 @@ import Foundation
 
 /// One stroke of the pen, worked out in points on the screen, counted from the top left.
 struct Figure {
-    struct Words { var s: String, at: CGPoint, size: CGFloat, anchor: CGFloat, bold: Bool, angle: CGFloat }
+    struct Words { var s: String, at: CGPoint, size: CGFloat, anchor: CGFloat, bold: Bool, angle: CGFloat, wrap: CGFloat = 0 }
     /// Its own name and those of the groups it is in.
     var names: [String] = []
     var path: CGPath?
@@ -18,6 +18,8 @@ struct Figure {
     var arrow: (tail: CGPoint, tip: CGPoint)?, aim: CGRect?
     /// Words written without a place: they go where the ones of the same name stood. Whether they say how large they are.
     var loose = false, sized = false
+    /// How far in front it lies, and the part it was asked to lie behind.
+    var z = 0.0, behind: String?
     /// Lies on a ground of its own and needs no edging.
     var bare = false
     var box: CGRect { path?.boundingBoxOfPath ?? words.map { w in let l = CGFloat(w.s.count) * w.size; return CGRect(x: w.at.x - l * w.anchor, y: w.at.y - w.size, width: l, height: w.size * 1.3) } ?? .null }
@@ -29,7 +31,7 @@ struct Svg {
     var rect: CGRect, view = CGRect(x: 0, y: 0, width: 1000, height: 1000), flat = false
     static let accent = CGColor(srgbRed: 0.2, green: 0.83, blue: 0.74, alpha: 1)
     private typealias Style = [String: String]
-    private var stack: [(Style, CGAffineTransform)] = [([:], .identity)], groups = [""]
+    private var stack: [(Style, CGAffineTransform)] = [([:], .identity)], groups = [""], hind: [String?] = []
     /// Whether the size of the paper was given, and whether anything is on it yet.
     private var sized = false, begun = false
     private var paints: [String: CGColor] = [:], paint = "", asleep = 0
@@ -80,7 +82,7 @@ struct Svg {
             if !close, let v = a["viewbox"].map(Self.numbers), v.count == 4, v[2] > 0, v[3] > 0 { sized = true; view = CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) }
             return .nothing
         }
-        if name == "g" || name == "a" { if close { if stack.count > 1 { stack.removeLast(); groups.removeLast() } } else if !empty { stack.append(style(a)); groups.append(a["id"] ?? "") }; return .nothing }
+        if name == "g" || name == "a" { if close { if stack.count > 1 { stack.removeLast(); groups.removeLast() } } else if !empty { stack.append(style(a)); groups.append(a["id"] ?? "") }; if close { if !hind.isEmpty { hind.removeLast() } } else if !empty { hind.append(a["behind"] ?? hind.last ?? nil) }; return .nothing }
         // Places beyond a thousand on a paper whose size was not given: the wide one was meant.
         if !flat, !close, !sized, !begun {
             begun = true; let far = ["x", "cx", "x1", "x2"].compactMap { Self.length(a[$0], 1000) }.max() ?? 0, wide = Self.length(a["width"], 1000) ?? 0
@@ -109,7 +111,7 @@ struct Svg {
         case "text": guard !inner.isEmpty else { return .nothing }
         default: return .bad("不支持 \(name)")
         }
-        var f = Figure(); f.names = (groups + [a["id"] ?? ""]).filter { !$0.isEmpty }
+        var f = Figure(); f.names = (groups + [a["id"] ?? ""]).filter { !$0.isEmpty }; f.behind = a["behind"] ?? hind.last ?? nil
         let k = unit * abs(t.a * t.d - t.b * t.c).squareRoot(), all = t.concatenating(base)
         f.opacity = max(0, min(1, Self.length(s["opacity"], 1) ?? 1))
         func ink(_ key: String, _ d: CGColor?) -> CGColor? {
@@ -122,7 +124,7 @@ struct Svg {
             let v = s["font-weight"] ?? "", side: [String: CGFloat] = ["middle": 0.5, "end": 1], o = side[s["text-anchor"] ?? ""] ?? 0
             f.fill = ink("fill", nil)
             f.loose = a["x"] == nil && a["y"] == nil && a["transform"] == nil; f.sized = a["font-size"] != nil
-            f.words = .init(s: inner, at: CGPoint(x: n("x"), y: n("y")).applying(all), size: max(6, (Self.length(s["font-size"], 1) ?? 32) * k), anchor: o, bold: v.contains("bold") || (Int(v) ?? 0) >= 600, angle: atan2(t.b, t.a))
+            f.words = .init(s: inner, at: CGPoint(x: n("x"), y: n("y")).applying(all), size: max(6, (Self.length(s["font-size"], 1) ?? 32) * k), anchor: o, bold: v.contains("bold") || (Int(v) ?? 0) >= 600, angle: atan2(t.b, t.a), wrap: a["width"].flatMap { Self.length($0, 1) }.map { $0 * abs(t.a) } ?? 0)
             return .figure(f)
         }
         guard var q = p else { return .bad("认不出这一笔") }

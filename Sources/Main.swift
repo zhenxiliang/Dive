@@ -83,6 +83,9 @@ import SwiftUI
         if Prefs.headless { control = Control(self); control?.start(); Task.detached { _ = Apps.installed() }; return }
         menu(); keys()
         Task.detached { _ = Apps.installed() }
+        // Words added by hand used to stand among the built-in ones.
+        let added = Prefs.words.filter { !Hearing.common.contains($0) }; if !added.isEmpty { Hotwords.add(added); Prefs.words.removeAll { added.contains($0) } }
+        EarStore.shared.provide(); Updates.shared.start()
         if !Brain.shared.ready || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() { m.status = "先在设置里完成授权和密钥"; openSettings() }
         else { Task { try? await Brain.shared.warm() }; arrive(asked: !Self.atLogin) }
         #if DEV
@@ -535,14 +538,44 @@ import SwiftUI
         case "ears" where Prefs.headless:
             if let on = o["on"] as? Bool { Prefs.betterEar = on; if on { Listener.shared.wake() } else { Listener.shared.stop() } }
             let t = nowMs(); while o["wait"] != nil, !Listener.shared.ready, nowMs() - t < 15000 { try? await Task.sleep(for: .milliseconds(50)) }
-            return ["ready": Listener.shared.ready, "model": Listener.shared.running, "ms": Int(nowMs() - t), "context": Listener.context.count]
+            return ["ready": Listener.shared.ready, "model": Listener.shared.running, "ms": Int(nowMs() - t)]
+        case "update" where Prefs.headless:
+            // A release page of its own; `over`: the app to replace. Without it, this very program replaces itself and starts again.
+            guard let u = (o["feed"] as? String).flatMap(URL.init(string:)) else { return ["error": "feed"] }
+            do {
+                guard let f = try await Updates.newest(u, than: o["than"] as? String ?? Updates.current) else { return ["r": "没有更新的"] }
+                let mine = o["over"] == nil, app = (o["over"] as? String).map { URL(fileURLWithPath: $0) } ?? Bundle.main.bundleURL
+                guard !mine || app.path.contains("/scratchpad/"), Updates.replaceable(app) else { return ["r": "这个位置不能换"] }
+                let new = try await Updates.fetch(f) { _ in }; defer { try? FileManager.default.removeItem(at: new.deletingLastPathComponent()) }
+                try Updates.place(new, over: app, newer: o["than"] as? String ?? Updates.current)
+                if mine { Task { try? await Task.sleep(for: .milliseconds(200)); Updates.reopen(app) } }
+                return ["r": "换上了 \(f.version)", "notes": f.notes]
+            } catch { return ["r": (error as? Updates.Trouble)?.why ?? "网络：\(error.localizedDescription)"] }
+        case "provide" where Prefs.headless:
+            if let on = o["declined"] as? Bool { Prefs.earDeclined = on }
+            EarStore.shared.refresh(); EarStore.shared.provide(); try? await Task.sleep(for: .milliseconds(o["wait"] as? Int ?? 500)); if o["pause"] != nil { EarStore.shared.stopForTest() }
+            return ["installed": EarStore.shared.installed != nil, "progress": EarStore.shared.progress ?? -1, "packed": EarModel.standard.packed != nil, "note": EarStore.shared.note, "folder": EarModel.standard.folder.path]
+        case "alone" where Prefs.headless: LiveView.alone = o["on"] as? Bool ?? true; return ["ok": true]
+        case "probe" where Prefs.headless:
+            // How far the places of words can be trusted on the page in front, by two ways of asking.
+            guard let n = o["app"] as? String, let r = Apps.running(n), let w = AX.mainWindow(r.processIdentifier), let page = AX.page(w)?.area else { return ["error": "no page"] }
+            return Script.audit(page)
+        case "hark" where Prefs.headless:
+            // One recording, read in one go, with the words it is told to expect.
+            guard let f = o["file"] as? String, let a = try? AVAudioFile(forReading: URL(fileURLWithPath: f)), let b = AVAudioPCMBuffer(pcmFormat: a.processingFormat, frameCapacity: AVAudioFrameCount(a.length)), (try? a.read(into: b)) != nil,
+                  let w = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false), let k = AVAudioConverter(from: a.processingFormat, to: w), let c = AVAudioPCMBuffer(pcmFormat: w, frameCapacity: AVAudioFrameCount(Double(a.length) * 16000 / a.processingFormat.sampleRate) + 400) else { return ["error": "读不了"] }
+            var given = false; k.convert(to: c, error: nil) { _, s in if given { s.pointee = .endOfStream; return nil }; given = true; s.pointee = .haveData; return b }
+            let h = await Listener.shared.read(Array(UnsafeBufferPointer(start: c.floatChannelData![0], count: Int(c.frameLength))), context: o["context"] as? String ?? "", draft: o["draft"] as? String ?? ""), g = o["twice"] == nil ? nil : await Listener.shared.hear(Array(UnsafeBufferPointer(start: c.floatChannelData![0], count: Int(c.frameLength))), thorough: true)
+            return ["heard": h?.text ?? "", "sure": Int((h?.sure ?? 0) * 100), "own_sure": Int((g?.sure ?? 0) * 100), "ms": h?.ms ?? 0, "own": g?.text ?? "", "near": Listener.meant(h?.text ?? "")]
         case "words" where Prefs.headless:
             if o["reset"] as? Bool == true { Hotwords.reset() }
             if let f = o["fixes"] as? [String: String] { Hotwords.setFixes(f) }
             if let l = o["see"] as? [String] { for x in l { var once = Set<String>(); Hotwords.see(x, once: &once) } }
             if let k = o["keep"] as? [String] { Hotwords.keep(k) }
+            if let l = o["add"] as? [String] { Hotwords.add(l) }; if let w = o["remove"] as? String { Hotwords.remove(w) }
+            if let l = o["learn"] as? [String], l.count == 3 { return ["ok": Hotwords.learn(l[0], heard: l[1].isEmpty ? nil : l[1], said: l[2])] }
             let s = Hotwords.store
-            return ["learned": Hotwords.learned, "seen": s.seen.mapValues(\.n), "fixes": s.fixes, "guesses": s.guesses, "apps": Apps.spokenNames.count, "fixed": (o["say"] as? [String] ?? []).map { [Talk.clean($0), Hearing.note(Talk.clean($0))] }]
+            return ["own": Hotwords.own.map { $0.word + ($0.heard.isEmpty ? "" : "←" + $0.heard.joined(separator: "/")) }, "learned": Hotwords.learned, "seen": s.seen.mapValues(\.n), "fixes": s.fixes, "guesses": s.guesses, "apps": Apps.spokenNames.count, "fixed": (o["say"] as? [String] ?? []).map { [Talk.clean($0), Hearing.note(Talk.clean($0))] }]
         case "untab" where Prefs.headless:
             // Closes test tabs one by one, each only after making sure it is the one showing. Everything else is left alone.
             let mine = Set(o["tabs"] as? [String] ?? [])
@@ -606,7 +639,7 @@ import SwiftUI
             v.cacheDisplay(in: v.bounds, to: r)
             try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: o["save"] as? String ?? "/tmp/settings.png")); return ["ok": true]
         // The test copy has a list of its own; the one in the settings is left alone.
-        case "pin" where Prefs.headless: guard let n = o["app"] as? String, let r = Apps.running(n) else { return ["error": "app"] }; agent.pinned = r.processIdentifier; agent.besides = []; return ["ok": true, "pid": Int(r.processIdentifier)]
+        case "pin" where Prefs.headless: guard let n = o["app"] as? String, let r = Apps.running(n) else { return ["error": "app"] }; agent.pinned = r.processIdentifier; agent.besides = Set((o["besides"] as? [String] ?? []).compactMap { Apps.running($0)?.processIdentifier }); return ["ok": true, "pid": Int(r.processIdentifier)]
         case "direct" where Prefs.headless: Prefs.direct = o["places"] as? [String] ?? []; return ["direct": Prefs.direct]
         case "hide" where Prefs.headless: Prefs.hidden = o["ids"] as? [String] ?? []; return ["hidden": Prefs.hidden, "windows": Apps.windows().map { $0.split(separator: "「")[0] }.map(String.init)]
         case "habits" where Prefs.headless: if let l = o["set"] as? [String] { Habits.set(l) }; return ["all": Habits.all, "in_prompt": Brain.system(Models.pick("fast")).contains("用户的习惯")]

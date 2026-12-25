@@ -49,8 +49,64 @@ enum Hearing {
         if bones(a) == bones(b), bones(a).count >= 3 { return true }
         return Double(distance(x, y)) / Double(max(x.count, y.count)) <= 0.34
     }
+    /// The consonants of a word by kind, as they are told apart by ear: p and b, t and d, k and g, s and its like, l and r.
+    private static func frame(_ s: String) -> [Character] {
+        var out: [Character] = []
+        let t = Array(s.lowercased().replacingOccurrences(of: "chr", with: "kr").replacingOccurrences(of: "ph", with: "f").replacingOccurrences(of: "ck", with: "k").replacingOccurrences(of: "x", with: s.first.map(isHan) == true ? "s" : "ks"))
+        for (i, c) in t.enumerated() {
+            let n = i + 1 < t.count ? t[i + 1] : " ", soft = "eiy".contains(n)
+            let k: Character? = switch c { case "b", "p": "P"; case "d", "t": "T"; case "g", "k", "q": "K"; case "c": soft || n == "h" ? "S" : "K"; case "s", "z", "j", "x": "S"; case "l", "r": "L"; case "m": "M"; case "n": "N"; case "f", "v": "F"; default: nil }
+            if let k { out.append(k) }
+        }
+        return out
+    }
+    /// Those among many words that sound like some part of what was heard, the closest first. Looser than a hint: it only decides which
+    /// words the speech model is told to expect when it listens again, and the sound itself settles it.
+    static func near(_ s: String, _ words: [String], most: Int = 6) -> [String] {
+        let c = Array(s.filter { !"，。！？、,.!? 《》“”\"".contains($0) }), p = c.map { isHan($0) ? Array(pinyin($0)) : Array($0.lowercased()) }
+        var out: [(w: String, d: Double)] = []
+        let latin = s.split(whereSeparator: { !($0.isASCII && $0.isLetter) }).map(String.init)
+        // One entry for each syllable or foreign word, with its consonants.
+        var sounds: [[Character]] = [], cur = ""
+        for x in s { if x.isASCII && x.isLetter { cur.append(x) } else { if !cur.isEmpty { sounds.append(frame(cur)); cur = "" }; if isHan(x) { sounds.append(frame(pinyin(x))) } } }
+        if !cur.isEmpty { sounds.append(frame(cur)) }
+        for w in words where w.count >= 2 && w.count <= 24 {
+            let want = Array(w)
+            guard want.allSatisfy(isHan) else {
+                if latin.contains(where: { t in t.lowercased() == w.lowercased() }) { continue }
+                if latin.contains(where: { t in w.split(separator: " ").contains { alike(t, String($0)) } }) { out.append((w, 0.1)); continue }
+                // A foreign name comes out as syllables that share its consonants: 克洛特 and Cloud for Claude, "G Top" for GitHub.
+                let b = frame(w); guard b.count >= 3 else { continue }
+                var best = 9.0
+                for i in 0..<sounds.count { var run: [Character] = []; for k in i..<min(sounds.count, i + b.count + 2) { run += sounds[k]; if run.count >= b.count - 1 { best = min(best, Double(distance(run, b)) / Double(b.count)) }; if run.count > b.count { break } } }
+                if best <= 0.34 { out.append((w, 0.15 + best)) }
+                continue
+            }
+            guard c.count >= want.count else { continue }
+            let q = want.map { Array(pinyin($0)) }, size = Double(q.reduce(0) { $0 + $1.count })
+            var best = 9.0
+            for i in 0...(c.count - want.count) {
+                if c[i..<(i + want.count)].elementsEqual(want) { best = 9; break }
+                var d = 0; for j in q.indices { d += min(distance(p[i + j], q[j]), 4); if Double(d) > size * 0.5 { break } }
+                best = min(best, Double(d) / size)
+            }
+            if best <= 0.42 { out.append((w, best)) }
+        }
+        return out.sorted { $0.d < $1.d }.prefix(most).map(\.w)
+    }
+    /// Whether two hearings of one sentence are the same but for one word.
+    static func agree(_ a: String, _ b: String, but w: String) -> Bool {
+        let bare: (String) -> [Character] = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }, x = bare(a), y = bare(b.replacingOccurrences(of: w, with: ""))
+        guard abs(x.count - y.count - w.count) <= max(2, w.count) else { return false }
+        guard !y.isEmpty else { return x.count <= w.count + 1 }
+        // How much of the rest turns up in the first hearing, in the same order.
+        var d = [Int](repeating: 0, count: x.count + 1)
+        for c in y { var p = 0; for i in x.indices { let q = d[i + 1]; d[i + 1] = c == x[i] ? p + 1 : max(q, d[i]); p = q } }
+        return Double(d[x.count]) >= Double(y.count) * 0.7
+    }
     static func hints(_ s: String, words: [String]) -> [(heard: String, maybe: String)] {
         var out: [(String, String)] = []
+        for o in Hotwords.own where !s.contains(o.word) { for h in o.heard where s.contains(h) { out.append((h, o.word)) } }
         if let a = app(s) { out.append(a) }
         for (k, v) in sounds where s.contains(k) { out.append((k, v)) }
         let known = Set(words.flatMap { $0.lowercased().split(separator: " ").map(String.init) })

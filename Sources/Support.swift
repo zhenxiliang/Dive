@@ -161,6 +161,12 @@ enum Prefs {
         get { headless ? testEar : d.object(forKey: "betterEar") as? Bool ?? true }
         set { if headless { testEar = newValue } else { d.set(newValue, forKey: "betterEar") } }
     }
+    /// The person paused or removed the speech model: it is not fetched again unasked. Kept in memory for tests, whose settings are the person's own otherwise.
+    nonisolated(unsafe) static var testDeclined = false
+    static var earDeclined: Bool {
+        get { headless ? testDeclined : d.bool(forKey: "earDeclined") }
+        set { if headless { testDeclined = newValue } else { d.set(newValue, forKey: "earDeclined") } }
+    }
     /// Go by the owner's voice, once it has been learned.
     static var onlyMe: Bool {
         get { headless || d.object(forKey: "onlyMe") as? Bool ?? true }

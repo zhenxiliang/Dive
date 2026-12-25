@@ -130,20 +130,23 @@ import UniformTypeIdentifiers
         rows = (found + lost).sorted { a, b in off.contains(a.0) != off.contains(b.0) ? off.contains(a.0) : a.1.localizedStandardCompare(b.1) == .orderedAscending }
             .map { Row(id: $0.0, name: $0.1, icon: $0.2.isEmpty ? NSWorkspace.shared.icon(for: .application) : NSWorkspace.shared.icon(forFile: $0.2)) }
     }
-    @Published var words = Prefs.words.joined(separator: "、") {
-        didSet { Prefs.words = words.split(whereSeparator: { "、,，\n".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+    struct Word: Equatable { let word: String, heard: [String] }
+    private static var mine: [Word] { Hotwords.own.map { .init(word: $0.word, heard: $0.heard) } }
+    private static var pairs: [(String, String)] { Hotwords.store.fixes.sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
+    private static var usual: [String] { let o = Set(Hotwords.own.map(\.word)); return (Prefs.words + Hotwords.learned.filter { !Prefs.words.contains($0) }).filter { !o.contains($0) } }
+    @Published var own = SettingsModel.mine
+    @Published var fixes = SettingsModel.pairs
+    @Published var common = SettingsModel.usual
+    private func words() {
+        let o = Self.mine, p = Self.pairs, c = Self.usual
+        if o != own { own = o }; if p.map(\.0) != fixes.map(\.0) || p.map(\.1) != fixes.map(\.1) { fixes = p }; if c != common { common = c }
     }
-    private static func list(_ s: String) -> [String] { s.split(whereSeparator: { "、,，\n".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
-    @Published var fixes = Hotwords.store.fixes.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "、") {
-        didSet {
-            var d: [String: String] = [:]
-            for x in Self.list(fixes) { let p = x.split(whereSeparator: { "=＝".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces) }; if p.count == 2, !p[0].isEmpty, !p[1].isEmpty { d[p[0]] = p[1] } }
-            Hotwords.setFixes(d)
-        }
-    }
-    @Published var learned = Hotwords.learned
+    func add(_ s: String) { Hotwords.add(s.split(whereSeparator: { "、,，;；\n\t".contains($0) }).map(String.init)); words() }
+    func remove(_ w: String) { Hotwords.remove(w); words() }
+    func fix(_ a: String, _ b: String) { var d = Hotwords.store.fixes; d[a] = b; Hotwords.setFixes(d); Hotwords.add([b]); words() }
+    func unfix(_ a: String) { var d = Hotwords.store.fixes; d[a] = nil; Hotwords.setFixes(d); words() }
+    @Published var autoUpdate = Updates.auto { didSet { Updates.auto = autoUpdate } }
     @Published var habits = Habits.all
-    func drop(_ w: String) { learned.removeAll { $0 == w }; Hotwords.keep(learned) }
     let apps = Apps.spokenNames.count
     func refresh() {
         ax = AXIsProcessTrusted(); screen = CGPreflightScreenCaptureAccess()
@@ -151,7 +154,7 @@ import UniformTypeIdentifiers
         EarStore.shared.refresh()
         main.refresh(); other.refresh()
         let s = Prefs.direct; if s != direct { direct = s }; if Prefs.letters != letters { letters = Prefs.letters }
-        let l = Hotwords.learned; if l != learned { learned = l }
+        words()
         let h = Habits.all; if h != habits { habits = h }
     }
     func pane(_ s: String) { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(s)")!) }
@@ -184,6 +187,19 @@ struct SettingsView: View {
     @StateObject var e = Enroller()
     @ObservedObject private var ears = EarStore.shared
     @State private var find = ""
+    @State private var adding = ""
+    @State private var wrong = ""
+    @State private var right = ""
+    @ObservedObject private var updates = Updates.shared
+    private func fix() { let a = wrong.trimmingCharacters(in: .whitespaces), b = right.trimmingCharacters(in: .whitespaces); guard a.count > 1, !b.isEmpty, a != b else { return }; m.fix(a, b); wrong = ""; right = "" }
+    private func chip(_ w: String, _ more: String?, _ drop: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Text(w).lineLimit(1)
+            if let more { Text(more).foregroundStyle(.secondary).lineLimit(1) }
+            Button(action: drop) { Image(systemName: "xmark").font(.caption.bold()).foregroundStyle(.secondary) }.buttonStyle(.plain).help("删掉").accessibilityLabel("删掉 \(w)")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5).background(.quaternary, in: Capsule())
+    }
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     private var missing: Int { [m.ok, m.ax, m.screen, m.mic].filter { !$0 }.count }
     var body: some View {
@@ -203,6 +219,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain).accessibilityAddTraits(page == p ? .isSelected : [])
                 }
                 Spacer()
+                if updates.offer != nil { Button { page = .general } label: { Label("有新版", systemImage: "arrow.down.circle.fill") }.buttonStyle(.plain).foregroundStyle(.orange).padding(.leading, 9).padding(.bottom, 2) }
                 Text("Dive \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")").font(.caption).foregroundStyle(.tertiary).padding(.leading, 9)
             }
             .padding(10).frame(width: 164).background(.quaternary.opacity(0.35))
@@ -267,6 +284,34 @@ struct SettingsView: View {
                 Text("“在闲鱼搜 27 寸 4K 显示器，列前 5 个的标题和价格”")
             }
         case .general:
+            Section("更新") {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        switch updates.state {
+                        case .found: Text("Dive \(updates.offer?.version ?? "") 可以装了").font(.title3.bold()); Text("现在是 \(Updates.current)。权限、密钥和词库都会留着，装好后自己重开。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        case .fetching(let p): Text("正在下载 \(Int(p * 100))%").font(.title3.bold()); ProgressView(value: p)
+                        case .placing: Text("正在换上新版").font(.title3.bold())
+                        case .checking: Text("正在看有没有新版").font(.title3.bold())
+                        case .latest: Text("已经是最新的 \(Updates.current)").font(.title3.bold())
+                        case .failed(let s): Text(s).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
+                        case .idle: Text("Dive \(Updates.current)").font(.title3.bold())
+                        }
+                    }
+                    Spacer()
+                    switch updates.state {
+                    case .fetching: Button("取消") { updates.cancel() }
+                    case .checking, .placing: ProgressView().controlSize(.small)
+                    case .found: Button("更新并重开") { updates.install() }.buttonStyle(.borderedProminent).tint(Color(red: 0.06, green: 0.55, blue: 0.53)).controlSize(.large)
+                    case .failed where updates.offer != nil: Button("再试一次") { updates.install() }
+                    default: Button("检查更新") { updates.check() }
+                    }
+                }
+                if let n = updates.offer?.notes, !n.isEmpty { DisclosureGroup("这一版改了什么") { Text(n.replacingOccurrences(of: "**", with: "")).foregroundStyle(.secondary).textSelection(.enabled) } }
+                Toggle(isOn: Binding(get: { m.autoUpdate }, set: { m.autoUpdate = $0 })) {
+                    Text("每天看一次有没有新版")
+                    Text("只向 GitHub 问版本号，不带任何别的内容。装不装由你点。").foregroundStyle(.secondary)
+                }
+            }
             Section("打开方式") {
                 Toggle(isOn: $m.listenOnOpen) {
                     Text("点开 Dive 就开始听")
@@ -333,19 +378,37 @@ struct SettingsView: View {
                 }
             }
         case .words:
-            Section("热词库") {
-                TextField("", text: $m.words, prompt: Text("你常说的词"), axis: .vertical).labelsHidden().lineLimit(2...5)
-                Text("手动加的词，用顿号隔开。Dive 会按读音对照，纠正听写。").font(.caption).foregroundStyle(.secondary)
-                TextField("", text: $m.fixes, prompt: Text("鸡魔=基模、腮信=微信"), axis: .vertical).labelsHidden().lineLimit(1...4)
-                Text("听错的词=正确的词，每次听到都直接换掉。同一个词被纠正过两次，会自动加进来。").font(.caption).foregroundStyle(.secondary)
-                if m.learned.isEmpty { Text("用过三次以上的词会出现在这里").foregroundStyle(.tertiary) } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 6)], alignment: .leading, spacing: 6) {
-                        ForEach(m.learned, id: \.self) { w in
-                            Button { m.drop(w) } label: { HStack(spacing: 3) { Text(w).lineLimit(1); Image(systemName: "xmark").font(.system(size: 8)) }.padding(.horizontal, 8).padding(.vertical, 3).background(.quaternary, in: Capsule()) }.buttonStyle(.plain).help("删掉，不再收录")
-                        }
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("你的词，它按你的写法听。").font(.title2.bold())
+                    HStack {
+                        TextField("", text: $adding, prompt: Text("加一个词，按回车")).labelsHidden().textFieldStyle(.roundedBorder).controlSize(.large).onSubmit { m.add(adding); adding = "" }
+                        Button("加入") { m.add(adding); adding = "" }.controlSize(.large).disabled(adding.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
+                    Text("人名、作品名、行话都可以。粘贴一长串也行，用顿号、逗号或换行隔开。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("自动收录的常用词，只从对 Dive 说的话里收。删掉的不会再收。你装的应用和系统应用（\(m.apps) 个名字）已经自动收录，装了新的会跟着更新。词库只存在这台 Mac 上；分辨听错的词时，会把可能的写法随这句话发给你选的模型。").font(.caption).foregroundStyle(.secondary)
+                .padding(.vertical, 4)
+            }
+            Section(m.own.isEmpty ? "我的词" : "我的词 \(m.own.count) 个") {
+                if m.own.isEmpty { Text("还没有。它听错时你纠正一次，就会自己记到这里。").foregroundStyle(.secondary) }
+                else { Flow { ForEach(m.own, id: \.word) { w in chip(w.word, w.heard.first.map { "听成过 \($0)" }) { m.remove(w.word) } } } }
+            }
+            Section("听错就换") {
+                ForEach(m.fixes, id: \.0) { f in
+                    HStack(spacing: 8) { Text(f.0).foregroundStyle(.secondary); Image(systemName: "arrow.right").foregroundStyle(.tertiary); Text(f.1); Spacer(); Button { m.unfix(f.0) } label: { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(.secondary).help("不再换").accessibilityLabel("不再换 \(f.0)") }
+                }
+                HStack(spacing: 8) {
+                    TextField("", text: $wrong, prompt: Text("听成了")).labelsHidden().textFieldStyle(.roundedBorder).onSubmit { fix() }
+                    Image(systemName: "arrow.right").foregroundStyle(.tertiary)
+                    TextField("", text: $right, prompt: Text("应该是")).labelsHidden().textFieldStyle(.roundedBorder).onSubmit { fix() }
+                    Button("加入") { fix() }.disabled(wrong.trimmingCharacters(in: .whitespaces).isEmpty || right.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                Text("每次听到都直接换掉。同一个词错过两次，会自己加进来。").foregroundStyle(.secondary)
+            }
+            Section("常用的") {
+                Flow { ForEach(m.common, id: \.self) { w in chip(w, nil) { m.remove(w) } } }
+                Text("用过三次以上的词会自动收进来，删掉的不再收。你装的应用（\(m.apps) 个名字）不用加，它都认得。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("词库只存在这台 Mac 上。分辨听错的词时，会把可能的写法随这句话发给你选的模型。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !m.habits.isEmpty {
                 Section("记住的习惯") {
@@ -430,5 +493,19 @@ private struct PriceRows: View {
             }
             if f.inPrice.isEmpty || f.outPrice.isEmpty { Text("没填价格就算不出它的花费，上面的花费上限对它也不起作用。").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
         }
+    }
+}
+
+/// Words next to each other, on as many lines as they need.
+struct Flow: Layout {
+    var gap = 7.0
+    private func lay(_ width: Double, _ l: Subviews) -> (CGSize, [CGPoint]) {
+        var x = 0.0, y = 0.0, high = 0.0, wide = 0.0, out: [CGPoint] = []
+        for v in l { let s = v.sizeThatFits(.init(width: width, height: nil)); if x > 0, x + s.width > width { x = 0; y += high + gap; high = 0 }; out.append(CGPoint(x: x, y: y)); x += s.width + gap; high = max(high, s.height); wide = max(wide, x - gap) }
+        return (CGSize(width: wide, height: y + high), out)
+    }
+    func sizeThatFits(proposal p: ProposedViewSize, subviews l: Subviews, cache: inout ()) -> CGSize { lay(p.width ?? 420, l).0 }
+    func placeSubviews(in b: CGRect, proposal p: ProposedViewSize, subviews l: Subviews, cache: inout ()) {
+        for (v, o) in zip(l, lay(b.width, l).1) { v.place(at: CGPoint(x: b.minX + o.x, y: b.minY + o.y), proposal: .init(width: min(b.width, v.sizeThatFits(.unspecified).width), height: nil)) }
     }
 }

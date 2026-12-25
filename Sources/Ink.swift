@@ -8,7 +8,9 @@ import QuartzCore
     /// What the drawing is about. It moves along with it, and is out of sight when that is.
     struct Tie { let pid: pid_t, window: AXUIElement, id: CGWindowID, from: CGRect; var item: AXUIElement?, at = CGRect.zero, url: URL?
         /// Others close by. Parts of a page may move on their own as it loads; what most of them say is what the page has done.
-        var more: [(item: AXUIElement, at: CGRect)] = [] }
+        var more: [(item: AXUIElement, at: CGRect)] = []
+        /// The part of the window the page shows itself in: nothing of the drawing is seen outside it.
+        var view: AXUIElement? }
     private final class Sheet {
         let kind: Kind, root = CALayer(), under = CALayer(), over = CALayer(), pane: Int
         /// Where its window was when last looked at.
@@ -33,7 +35,10 @@ import QuartzCore
     /// Counts the times a sheet was opened; strokes of one opening belong together.
     private var block = 0
     /// Where the strokes that take the place of older ones go, by name.
-    private var slot: (name: String, at: Int)?
+    private var slot: (name: String, z: Double)?
+    private var top = 0.0
+    /// Where parts stood that have just been wiped off, by name: drawn again, they belong at the same depth.
+    private var left: [String: (sheet: ObjectIdentifier, z: Double, task: Int)] = [:]
     /// The sheet is to be cleared once something new is there to be seen.
     private var blank = false
     private(set) var made = 0
@@ -132,6 +137,34 @@ import QuartzCore
                 f.arrow = (e.first.0, e.last.0); let q = e.last.0, all = s.svg.rect.width * s.svg.rect.height
                 f.aim = items.map(\.frame).filter { $0.contains(q) && $0.height < 90 && $0.width * $0.height < all / 12 }.min { $0.width * $0.height < $1.width * $1.height }
             }
+            if s.kind == .over, var w = f.words {
+                var r = place(w, s)
+                func gap(_ e: CGRect) -> CGFloat { hypot(max(e.minX - r.maxX, 0, r.minX - e.maxX), max(e.minY - r.maxY, 0, r.minY - e.maxY)) }
+                near = items
+                let small = items.filter { $0.frame.height > 6 && $0.frame.height < 64 && $0.frame.width < 460 && !$0.name.isEmpty }, said = w.s.folded
+                func far(_ e: CGRect) -> CGFloat { gap(e) + hypot(e.midX - r.midX, e.midY - r.midY) * 0.2 }
+                if let p = passage, p.block == block, abs(p.from.minX - r.minX) < 30 || abs(p.from.midX - r.midX) < 30, r.minY > p.from.minY - 2, r.minY - p.from.minY < r.height * 2.4 {
+                    // The next line of the same passage: right under the one before, wherever that has gone.
+                    f.aim = CGRect(x: p.to.minX, y: p.to.maxY + 2, width: 0, height: 0); passage = (block, r, CGRect(origin: CGPoint(x: p.to.minX, y: p.to.maxY + 2), size: r.size))
+                } else if let e = small.filter({ let n = $0.name.folded; return n.count > 2 && said.contains(n) && gap($0.frame) < 90 }).min(by: { far($0.frame) < far($1.frame) }) {
+                    // It names the control it is about, in letters of the usual size.
+                    w.size = min(w.size, 17); f.words = w; f.aim = e.frame
+                } else if w.s.count > 15 {
+                    // Whole sentences go beside the paragraph they were written over, not on top of it.
+                    w.size = min(w.size, 20); let asked = r, h = paragraph(r, s); var at = r.origin
+                    if let (x, h, win) = h {
+                        let right = win.maxX - h.maxX - 24, long = w.s.count > 45
+                        if long { w.wrap = right > 250 ? min(420, right) : max(260, h.width - 24) }
+                        w.anchor = 0; f.words = w; r = place(w, s)
+                        at = CGPoint(x: h.minX, y: h.maxY + 8)
+                        if h.maxX + 10 + r.width < win.maxX { at = CGPoint(x: h.maxX + 10, y: h.minY) }
+                        at.y = max(win.minY + 40, min(at.y, win.maxY - r.height - 6))
+                        // It stays with that paragraph, wherever the page takes it.
+                        if s.figures.isEmpty, s.tie?.item == nil { s.tie?.item = x; s.tie?.at = h; s.tie?.more = [] }
+                    } else { f.words = w; r = place(w, s) }
+                    f.aim = CGRect(origin: at, size: .zero); passage = (block, asked, CGRect(origin: at, size: r.size))
+                } else { f.aim = small.map(\.frame).filter { gap($0) < 44 }.min { far($0) < far($1) }; if f.aim != nil { w.size = min(w.size, 17); f.words = w } }
+            }
             guard sheets.reduce(0, { $0 + $1.figures.count }) < 800 else { return "已经画了 800 笔，先 clear" }
             if blank { blank = false; s.figures.forEach { $0.l.forEach { $0.removeFromSuperlayer() } }; s.figures = []; s.moved = [] }
             made += 1
@@ -168,7 +201,7 @@ import QuartzCore
         let all = items.map(\.frame).filter { $0.width > 6 && $0.height > 6 }
         // Either it covers much the same ground, or it is drawn right about the middle of something small.
         let fits = all.max { share($0) < share($1) }.flatMap { share($0) > ($0.height < 90 ? 0.3 : 0.65) ? $0 : nil }
-        let about = all.filter { $0.height < 60 && abs($0.midX - b.midX) < 14 && abs($0.midY - b.midY) < 12 && b.width * b.height < $0.width * $0.height * 9 && b.width > $0.width * 0.6 }.min { hypot($0.midX - b.midX, $0.midY - b.midY) < hypot($1.midX - b.midX, $1.midY - b.midY) }
+        let about = all.filter { $0.height < 60 && abs($0.midX - b.midX) < 14 && abs($0.midY - b.midY) < 12 && b.width * b.height < $0.width * $0.height * 9 && (b.width > $0.width * 0.6 || $0.width < 640 && b.height > $0.height * 0.7) }.min { hypot($0.midX - b.midX, $0.midY - b.midY) < hypot($1.midX - b.midX, $1.midY - b.midY) }
         guard let r = fits ?? about else { return f }
         // A part of a picture is not the picture: something large is meant only when the ring already nearly fits.
         // Something round has to be larger to leave the corners in view.
@@ -214,6 +247,25 @@ import QuartzCore
             else { let p = CGMutablePath(); p.move(to: CGPoint(x: r.minX, y: r.maxY + 1)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY + 1)); add(Figure(path: p, stroke: c, width: 3).named(name), to: s) }
         }
     }
+    /// The same, tied to the very words it lies under, wherever they are on the page now. False when they are marked already.
+    @discardableResult func underline(_ l: [CGRect], _ a: [String: String], on node: AXUIElement, at: CGRect, view: AXUIElement?, tie: Tie) -> Bool {
+        guard let first = l.first else { return false }
+        if sheets.contains(where: { s in s.tie?.item.map { CFEqual($0, node) } == true && s.figures.contains { abs($0.r.minX + s.shift.x - first.minX) < 12 && abs($0.r.midY + s.shift.y - (a["style"] == nil || a["style"] == "underline" ? first.maxY : first.midY)) < 8 } }) { return false }
+        var t = tie; t.item = node; t.at = at; t.view = view; t.more = []
+        let was = current, w = AX.rect(t.window)
+        open(.over, nil, crop: tie.from, tie: t, fresh: true); underline(l, a)
+        if let s = current { s.window = CGPoint(x: w.minX - t.from.minX, y: w.minY - t.from.minY); if let view { veil(s, AX.rect(view)) } }
+        // The sheet that was open stays open, though nothing may lie on it yet.
+        if let was, !sheets.contains(where: { $0 === was }) { panes[was.pane].board.addSublayer(was.root); sheets.append(was) }
+        current = was; return true
+    }
+    /// Shows only what lies within the part of the window that scrolls.
+    private func veil(_ s: Sheet, _ port: CGRect) {
+        let o = panes[s.pane].frame.origin, r = port.offsetBy(dx: -o.x - s.shift.x, dy: -o.y - s.shift.y)
+        if s.root.mask?.frame == r { return }
+        let m = s.root.mask ?? { let l = CALayer(); l.backgroundColor = CGColor(gray: 0, alpha: 1); return l }()
+        m.frame = r; if s.root.mask == nil { s.root.mask = m }
+    }
     /// The controls of the page being drawn on.
     var near: [Elem] = []
     /// A ring around one thing, with a few words to it.
@@ -256,7 +308,23 @@ import QuartzCore
         return CGFloat(hit) / CGFloat(n)
     }
     /// The nearest place for a label where it hides neither the page nor what it speaks of.
-    private func settle(_ r: CGRect, in s: Sheet, but me: Int?) -> CGPoint {
+    private var side = (block: -1, at: 0)
+    /// The passage being written line by line: where its last line was asked for, and where it went.
+    private var passage: (block: Int, from: CGRect, to: CGRect)?
+    /// The paragraph some words were written over, and the window it is in.
+    private func paragraph(_ r: CGRect, _ s: Sheet) -> (AXUIElement, CGRect, CGRect)? {
+        guard let t = s.tie else { return nil }
+        let w = AX.rect(t.window), app = AXUIElementCreateApplication(t.pid)
+        for p in [CGPoint(x: r.midX, y: r.midY), CGPoint(x: r.minX - 24, y: r.midY), CGPoint(x: r.midX, y: r.minY - 24)] {
+            var e: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &e) == .success else { continue }
+            for _ in 0..<5 { guard let x = e, ["AXStaticText", "AXLink", "AXImage"].contains(AX.str(x, kAXRoleAttribute)) else { break }; e = AX.elem(x, kAXParentAttribute) }
+            guard let x = e else { continue }
+            let h = AX.rect(x); if h.width > 80, h.height > 12, h.height < w.height * 0.7, h.width < w.width * 0.95 { return (x, h, w) }
+        }
+        return nil
+    }
+    private func settle(_ r: CGRect, in s: Sheet, but me: Int?, home: CGRect? = nil) -> CGPoint {
         let room = panes[s.pane].frame.insetBy(dx: 6, dy: 6)
         func cost(_ d: CGPoint) -> CGFloat {
             let q = r.offsetBy(dx: d.x, dy: d.y), area = q.width * q.height
@@ -269,6 +337,24 @@ import QuartzCore
                 else if o.width * o.height < 200_000 { let v = o.insetBy(dx: -4, dy: -4).intersection(q); if !v.isNull { c += 0.3 + 1.5 * v.width * v.height / area } }
             } }
             return c
+        }
+        // What names or translates a control stands right beside it: a word far away belongs to nothing, however empty the spot.
+        if let h = home, h.width == 0 { return CGPoint(x: h.minX - r.minX, y: h.minY - r.minY) }
+        if let h = home {
+            let g = 6.0, row = r.height + 4, spots = [(h.midX - r.width / 2, h.maxY + g), (h.midX - r.width / 2, h.minY - g - r.height), (h.maxX + g, h.midY - r.height / 2), (h.minX - g - r.width, h.midY - r.height / 2), (h.midX - r.width / 2, h.maxY + g + row), (h.midX - r.width / 2, h.minY - g - r.height - row)]
+            func hit(_ q: CGRect) -> CGFloat {
+                var c = min(1, clutter(q) * 5) * 0.15
+                for t in sheets where t.kind == .over { for (i, x) in t.figures.enumerated() where !(t === s && i == me) && x.f.words != nil { let v = x.r.offsetBy(dx: t.shift.x, dy: t.shift.y).insetBy(dx: -2, dy: -2).intersection(q); if !v.isNull { c += 2 + v.width * v.height / (q.width * q.height) } } }
+                if let p = page?.crop, !p.contains(q) { c += 1 }
+                // The names next to it are to stay readable too.
+                for e in near where e.frame.height > 6 && e.frame.height < 64 && e.frame.width < 460 && !e.frame.insetBy(dx: 2, dy: 2).intersects(h) { let v = e.frame.intersection(q); if !v.isNull { c += 1.2 * v.width * v.height / max(1, e.frame.width * e.frame.height) } }
+                return c
+            }
+            let l = spots.enumerated().compactMap { i, p -> (CGFloat, CGPoint, Int)? in
+                var q = CGRect(x: p.0, y: p.1, width: r.width, height: r.height); q.origin.x = min(max(q.minX, room.minX), max(room.minX, room.maxX - q.width)); guard room.contains(q) else { return nil }
+                // A row of names has them all on the same side.
+                return (hit(q) + CGFloat(i) * 0.06 - (side.block == block && side.at == i ? 0.4 : 0), CGPoint(x: q.minX - r.minX, y: q.minY - r.minY), i) }
+            if let b = l.min(by: { $0.0 < $1.0 }), b.0 < 2 { side = (block, b.2); return b.1 }
         }
         var best = CGPoint.zero, low = cost(.zero) - 0.12
         if low < 0 { return .zero }
@@ -298,7 +384,7 @@ import QuartzCore
         if s.kind == .over {
             if let w = f.words {
                 let r = place(w, s); first = r
-                let d = settle(r, in: s, but: nil); f.words!.at.x += d.x; f.words!.at.y += d.y
+                let d = settle(r, in: s, but: nil, home: f.aim); f.words!.at.x += d.x; f.words!.at.y += d.y; f.aim = nil
                 s.moved.removeAll { $0.from == r }; s.moved.append((r, r.offsetBy(dx: d.x, dy: d.y), block))
             } else { f = tied(f, s, block: block) }
         }
@@ -332,13 +418,20 @@ import QuartzCore
     }
     private func put(_ f: Figure, _ s: Sheet) {
         // The same name again, written later: the new strokes take the place of the old ones, at the same depth.
-        var at: Int?
+        var z: Double?
         // One cell rewritten leaves the rest of its table alone.
-        for n in f.loose ? f.names.suffix(1) : f.names[...] where s.figures.contains(where: { $0.block < block && $0.f.names.contains(n) }) {
-            let i = s.figures.firstIndex { $0.block < block && $0.f.names.contains(n) }!
+        for n in f.loose ? f.names.suffix(1) : f.names[...] {
+            guard let old = s.figures.first(where: { $0.block < block && $0.f.names.contains(n) }) else { continue }
             s.figures.filter { $0.block < block && $0.f.names.contains(n) }.forEach { $0.l.forEach { $0.removeFromSuperlayer() } }
-            s.figures.removeAll { $0.block < block && $0.f.names.contains(n) }; at = min(i, s.figures.count); slot = (n, at!)
+            s.figures.removeAll { $0.block < block && $0.f.names.contains(n) }; z = min(z ?? .infinity, old.f.z); slot = (n, z!)
         }
+        if let n = f.behind, let i = s.figures.firstIndex(where: { $0.f.names.contains { $0.folded == n.folded } }) { z = ((i > 0 ? s.figures[i - 1].f.z : s.figures[i].f.z - 1) + s.figures[i].f.z) / 2 }
+        else if z == nil, let k = slot, f.names.contains(k.name) { z = k.z + 1e-6 }
+        else if z == nil, let n = f.names.first(where: { left[$0.folded].map { $0.sheet == ObjectIdentifier(s) && $0.task == task } == true }), let k = left.removeValue(forKey: n.folded) { z = k.z; slot = (n, k.z) }
+        if let z, slot.map({ f.names.contains($0.name) }) == true { slot!.z = z }
+        top += 1
+        var f = f; f.z = z ?? top
+        var at = z.map { z in s.figures.firstIndex { $0.f.z > z } ?? s.figures.count }
         // Words on top of older words are always meant instead of them.
         if f.words != nil {
             let r = place(f.words!, s), over = { (e: (f: Figure, l: [CALayer], r: CGRect, block: Int)) -> Bool in guard e.f.words != nil, e.block < self.block else { return false }; let i = e.r.intersection(r); return !i.isNull && i.width * i.height > 0.5 * min(e.r.width * e.r.height, r.width * r.height) }
@@ -351,11 +444,17 @@ import QuartzCore
             let b = f.box, page = s.svg.view.applying(s.svg.base)
             if b.width * b.height > page.width * page.height * 0.25 {
                 let under = { (e: (f: Figure, l: [CALayer], r: CGRect, block: Int)) -> Bool in guard Set(e.f.names).isDisjoint(with: f.names) else { return false }; let i = e.r.intersection(b); return !i.isNull && i.width * i.height > (e.f.words != nil ? 0.4 : 0.9) * e.r.width * e.r.height }
-                if s.figures.contains(where: under) { s.figures.filter(under).forEach { $0.l.forEach { $0.removeFromSuperlayer() } }; s.figures.removeAll(where: under); at = at.map { min($0, s.figures.count) } }
+                // Only what lies beneath it: what stands in front stays.
+                for i in (0..<(at ?? s.figures.count)).reversed() where under(s.figures[i]) { s.figures[i].l.forEach { $0.removeFromSuperlayer() }; s.figures.remove(at: i); at = at.map { $0 - 1 } }
             }
         }
-        if at == nil, let k = slot, f.names.contains(k.name) { at = min(k.at, s.figures.count) }
-        if let at { slot?.at = at + 1 }
+        // Words written into a box are kept within it.
+        if s.kind != .over, let w = f.words, w.angle == 0 {
+            let r = place(w, s), mid = CGPoint(x: r.midX, y: r.midY)
+            if let b = s.figures.filter({ $0.f.words == nil && $0.f.path?.isShape == true && $0.r.contains(mid) && $0.r.height >= r.height * 0.9 }).map(\.r).min(by: { $0.width * $0.height < $1.width * $1.height }), r.width > b.width - 16, b.width > 40 {
+                f.words!.size *= max(0.6, (b.width - 20) / r.width)
+            }
+        }
         let was = empty, o = panes[s.pane].frame.origin, l = layers(f, s, o)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for (k, x) in [(s.under, l.under), (s.over, l.over)] { guard let x else { continue }
@@ -365,9 +464,24 @@ import QuartzCore
         let r = f.words.map { place($0, s) } ?? f.box
         if let at { s.figures.insert((f, mine, r, block), at: at) } else { s.figures.append((f, mine, r, block)) }
         appear(f, l.under, l.over)
+        if s.kind != .over, f.words != nil || f.tips.1 { apart(s) }
         panes[s.pane].panel?.orderFrontRegardless()
         if was { changed(true) }
         if s.tie != nil { follow() }
+    }
+    /// An arrow on a paper begins and ends beside the words it joins, not in the middle of them.
+    private func apart(_ s: Sheet) {
+        let words = s.figures.filter { $0.f.words != nil && $0.f.words!.angle == 0 }.map { $0.r.insetBy(dx: -4, dy: 1) }
+        for i in s.figures.indices { let f = s.figures[i].f
+            guard f.tips.1 || f.tips.0, let p = f.path, p.straight, let e = p.ends() else { continue }
+            var a = e.first.0, b = e.last.0; let was = (a, b)
+            for r in words where !(r.contains(a) && r.contains(b)) {
+                func out(_ q: CGPoint, _ to: CGPoint) -> CGPoint { var lo = 0.0, hi = 1.0; for _ in 0..<12 { let m = (lo + hi) / 2; if r.contains(CGPoint(x: q.x + (to.x - q.x) * m, y: q.y + (to.y - q.y) * m)) { lo = m } else { hi = m } }; return CGPoint(x: q.x + (to.x - q.x) * hi, y: q.y + (to.y - q.y) * hi) }
+                if r.contains(a) { a = out(a, b) } else if r.contains(b) { b = out(b, a) }
+            }
+            guard a != was.0 || b != was.1, hypot(b.x - a.x, b.y - a.y) > 24 else { continue }
+            let q = CGMutablePath(); q.move(to: a); q.addLine(to: b); var g = f; g.path = q; swap(i, g, s)
+        }
     }
     private func layers(_ f: Figure, _ s: Sheet, _ o: CGPoint) -> (under: CALayer?, over: CALayer?) {
         let flat = s.kind == .over, px = panes[s.pane].scale
@@ -433,7 +547,7 @@ import QuartzCore
         if tag { let u = colour.usingColorSpace(.sRGB) ?? .white; if 0.3 * u.redComponent + 0.59 * u.greenComponent + 0.11 * u.blueComponent < 0.45 { colour = .white } }
         let font = NSFont.systemFont(ofSize: size, weight: w.bold || tag ? .semibold : .medium), wrap = NSMutableParagraphStyle(); wrap.alignment = w.anchor == 0.5 ? .center : .left
         let s = NSAttributedString(string: w.s, attributes: [.font: font, .foregroundColor: colour, .paragraphStyle: wrap])
-        let b = s.boundingRect(with: NSSize(width: tag ? max(240, room) : 10_000, height: 10_000), options: [.usesLineFragmentOrigin])
+        let b = s.boundingRect(with: NSSize(width: w.wrap > 0 ? max(size * 6, w.wrap) : tag ? max(240, room) : 10_000, height: 10_000), options: [.usesLineFragmentOrigin])
         let pad = tag ? CGPoint(x: size * 0.62, y: size * 0.34) : CGPoint(x: size * 0.3, y: size * 0.3), z = CGSize(width: ceil(b.width) + pad.x * 2, height: ceil(b.height) + pad.y * 2)
         if dry { return (nil, nil, CGPoint(x: pad.x, y: pad.y + font.ascender), z) }
         func make(_ body: (NSRect) -> Void) -> CGImage? {
@@ -459,6 +573,7 @@ import QuartzCore
         var n = 0
         CATransaction.begin(); CATransaction.setAnimationDuration(0.18)
         for s in sheets {
+            if let name, let i = s.figures.firstIndex(where: { $0.f.names.contains { $0.folded == name.folded } }) { left[name.folded] = (ObjectIdentifier(s), s.figures[i].f.z, task) }
             for i in s.figures.indices.reversed() where name == nil || s.figures[i].f.names.contains { $0.folded == name!.folded } || s.figures[i].f.words?.s.folded == name!.folded { s.figures[i].l.forEach { $0.removeFromSuperlayer() }; s.figures.remove(at: i); n += 1 }
         }
         CATransaction.commit(); tidy(); return n
@@ -498,6 +613,7 @@ import QuartzCore
                         } else { s.shift = w.shift; s.since = nowMs(); self.turn(s) }
                         s.puzzled = 0; s.window = w.window
                     }
+                    if let p = w.port { self.veil(s, p) }
                     if w.seen != s.seen { s.seen = w.seen; s.root.opacity = w.seen ? 1 : 0 }
                     if w.loose { s.tie?.item = nil }
                     // A page that has just been opened may still give its old address the first time it is asked, so the third answer counts.
@@ -508,7 +624,7 @@ import QuartzCore
         }
     }
     /// How far each has moved and whether it can be seen; nil when what it was about is gone for good.
-    nonisolated private static func `where`(_ l: [(id: ObjectIdentifier, tie: Tie, box: CGRect, shift: CGPoint)]) -> [(ObjectIdentifier, (shift: CGPoint, seen: Bool, loose: Bool, window: CGPoint)?)] {
+    nonisolated private static func `where`(_ l: [(id: ObjectIdentifier, tie: Tie, box: CGRect, shift: CGPoint)]) -> [(ObjectIdentifier, (shift: CGPoint, seen: Bool, loose: Bool, window: CGPoint, port: CGRect?)?)] {
         let on = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return l.map { x in
             let t = x.tie, w = AX.rect(t.window)
@@ -524,14 +640,15 @@ import QuartzCore
                 else { shift = x.shift; loose = true }
             }
             shift = CGPoint(x: shift.x.rounded(), y: shift.y.rounded())
-            let mid = CGPoint(x: x.box.midX + shift.x, y: x.box.midY + shift.y)
-            var seen = w.insetBy(dx: -30, dy: -30).contains(mid), found = false
+            let port = t.view.map(AX.rect), here = x.box.offsetBy(dx: shift.x, dy: shift.y), part = port.map { here.insetBy(dx: 0, dy: -1).intersection($0) } ?? here
+            let mid = part.isNull ? CGPoint(x: here.midX, y: here.midY) : CGPoint(x: part.midX, y: part.midY)
+            var seen = port == nil ? w.insetBy(dx: -30, dy: -30).contains(mid) : !part.isNull, found = false
             for e in on {
                 guard let b = e[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b) else { continue }
                 if (e[kCGWindowNumber as String] as? CGWindowID) == t.id { found = true; break }
                 if (e[kCGWindowOwnerPID as String] as? pid_t) != getpid(), (e[kCGWindowLayer as String] as? Int) == 0, ((e[kCGWindowAlpha as String] as? Double) ?? 1) > 0.9, f.contains(mid) { seen = false }
             }
-            return (x.id, (shift, seen && (found || t.id == 0), loose, window))
+            return (x.id, (shift, seen && (found || t.id == 0), loose, window, port))
         }
     }
 
@@ -558,6 +675,53 @@ import QuartzCore
         c.translateBy(x: o.x, y: o.y); Self.paint(s.under, c); Self.paint(s.over, c)
         return c.makeImage().flatMap { LiveView.jpeg(CIImage(cgImage: $0)) }
     }
+    /// What can be seen on the papers, as one number. Names do not count: the same shapes under new names are the same picture.
+    var face: Int? { let l = parts; return l.isEmpty ? nil : l.map(\.look).hashValue }
+    /// Each stroke on the papers by the name of the part it belongs to, and what it looks like.
+    var parts: [(name: String, look: Int)] {
+        sheets.filter { $0.kind != .over }.flatMap { $0.figures }.map { x in
+            var h = Hasher(); func put(_ v: CGFloat) { h.combine(Int((v * 2).rounded())) }
+            x.f.path?.applyWithBlock { p in
+                h.combine(p.pointee.type.rawValue); let n = [CGPathElementType.moveToPoint: 1, .addLineToPoint: 1, .addQuadCurveToPoint: 2, .addCurveToPoint: 3][p.pointee.type] ?? 0
+                for i in 0..<n { put(p.pointee.points[i].x); put(p.pointee.points[i].y) }
+            }
+            for c in [x.f.fill, x.f.stroke] { h.combine(c?.components?.map { Int($0 * 255) }) }
+            if let w = x.f.words { h.combine(w.s); put(w.at.x); put(w.at.y); put(w.size) }
+            put(x.f.width); return (x.f.names.first ?? "", h.finalize())
+        }
+    }
+    /// The parts that stand there exactly as they did.
+    func untouched(_ was: [(name: String, look: Int)]) -> [String] {
+        let now = Set(parts.map(\.look)); var out: [String] = [], gone = Set<String>()
+        for p in was where !now.contains(p.look) { gone.insert(p.name) }
+        for p in was where !p.name.isEmpty && !gone.contains(p.name) && !out.contains(p.name) { out.append(p.name) }
+        return out
+    }
+    var turns: Int { block }
+    /// Older parts that now lie almost wholly beneath what has been drawn since.
+    func covered(since b: Int) -> [String] {
+        var all: [String: (n: Int, hid: Int)] = [:], order: [String] = []
+        for s in sheets where s.kind != .over { for (i, e) in s.figures.enumerated() where e.block <= b {
+            guard let name = e.f.names.first, !e.r.isNull else { continue }
+            let over = s.figures[(i + 1)...].filter { x in x.block > b && x.f.path != nil && (x.f.fill?.alpha ?? 0) > 0.9 && x.f.opacity > 0.9 && x.r.intersects(e.r) }
+            let line = e.f.path.map { e.f.fill == nil ? $0.copy(strokingWithWidth: max(3, e.f.width), lineCap: .round, lineJoin: .round, miterLimit: 4) : $0 }
+            var n = 0, hid = 0
+            for a in 0..<9 { for c in 0..<9 {
+                let p = CGPoint(x: e.r.minX + e.r.width * (Double(a) + 0.5) / 9, y: e.r.minY + e.r.height * (Double(c) + 0.5) / 9)
+                guard line?.contains(p) ?? true else { continue }
+                n += 1; if over.contains(where: { $0.f.path!.contains(p) }) { hid += 1 }
+            } }
+            if all[name] == nil { order.append(name) }
+            let o = all[name] ?? (0, 0); all[name] = (o.n + n, o.hid + hid)
+        } }
+        return order.filter { let o = all[$0]!; return o.n > 0 && Double(o.hid) >= Double(o.n) * 0.7 }
+    }
+    /// Two pictures next to each other: before and after.
+    static func beside(_ a: Data, _ b: Data) -> Data? {
+        guard let x = CIImage(data: a), let y = CIImage(data: b) else { return nil }
+        let gap = 24.0, w = x.extent.width + gap + y.extent.width, h = max(x.extent.height, y.extent.height)
+        return LiveView.jpeg(x.composited(over: y.transformed(by: CGAffineTransform(translationX: x.extent.width + gap, y: 0))).composited(over: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))))
+    }
     /// Whether the last sheet was drawn on during the request in hand.
     var recent: Bool { sheets.contains { $0.kind != .over && $0.task == task && !$0.figures.isEmpty } }
     /// The picture as the person sees it, with the drawing on top; nil when nothing drawn lies there.
@@ -569,7 +733,7 @@ import QuartzCore
         c.interpolationQuality = .high; c.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H))
         // From here on points from the top left, like everything else.
         c.translateBy(x: 0, y: H); c.scaleBy(x: W / crop.width, y: -H / crop.height); c.translateBy(x: -crop.minX, y: -crop.minY)
-        for s in l { let o = panes[s.pane].frame.origin; c.saveGState(); c.translateBy(x: o.x + s.shift.x, y: o.y + s.shift.y); c.concatenate(s.fit); Self.paint(s.under, c); Self.paint(s.over, c); c.restoreGState() }
+        for s in l { let o = panes[s.pane].frame.origin; c.saveGState(); c.translateBy(x: o.x + s.shift.x, y: o.y + s.shift.y); if let m = s.root.mask { c.clip(to: m.frame) }; c.concatenate(s.fit); Self.paint(s.under, c); Self.paint(s.over, c); c.restoreGState() }
         return c.makeImage().flatMap { LiveView.jpeg(CIImage(cgImage: $0)) }
     }
     /// Layers do not all know how to draw themselves into a picture that counts from the top, so it is done here.
@@ -597,6 +761,8 @@ import QuartzCore
 extension Figure { func named(_ n: String) -> Figure { var f = self; f.names = [n]; return f } }
 
 extension CGPath {
+    /// Something with an inside: a box, a circle.
+    var isShape: Bool { var ends = false; applyWithBlock { if $0.pointee.type == .closeSubpath { ends = true } }; return ends }
     /// From one point to another and nothing more.
     var straight: Bool { var n = 0, plain = true; applyWithBlock { n += 1; if $0.pointee.type != .moveToPoint, $0.pointee.type != .addLineToPoint { plain = false } }; return plain && n == 2 }
     var length: CGFloat {

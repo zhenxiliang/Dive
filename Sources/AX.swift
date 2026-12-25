@@ -369,7 +369,7 @@ enum AX {
                 if value.isEmpty { value = name }
                 let t = value.oneLine
                 if !t.isEmpty { near = (t, f) }
-                if !t.isEmpty && !n.inRow && texts.insert("\(t)|\(Int(f.midX.rounded()))|\(Int(f.midY.rounded()))").inserted { s.lines.append("  \(role == "AXHeading" ? "标题" : "文字") \"\(t.clipped(110))\"\(!spots && !n.path.isEmpty && n.inPage ? "" : at(f))") }
+                if !t.isEmpty && !n.inRow && texts.insert("\(t)|\(Int(f.midX.rounded()))|\(Int(f.midY.rounded()))").inserted { s.lines.append("  \(role == "AXHeading" ? "标题" : "文字") \"\(t.clipped(whole ? 3000 : 110))\"\(!spots && !n.path.isEmpty && n.inPage ? "" : at(f))") }
                 descend = role == "AXHeading"
             }
             if s.lines.count > had, n.inPage { pageLines += 1 }

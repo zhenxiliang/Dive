@@ -14,7 +14,10 @@ enum Hotwords {
         var guesses: [String: Int] = [:]
         /// Removed by the person; never learned again.
         var barred: Set<String> = []
+        /// The person's own: names and rare words, each with what was heard instead of it. Absent in older files.
+        var mine: [String: Own]?
     }
+    struct Own: Codable, Equatable { var heard: [String] = []; var at = Date() }
     private static let lock = NSLock()
     private static var kept: Store = {
         guard let d = try? Data(contentsOf: file), let s = try? JSONDecoder().decode(Store.self, from: d) else { return Store() }
@@ -36,8 +39,36 @@ enum Hotwords {
         // "基础" and "模型" that only ever came up as "基础模型" are not words of their own.
         return l.filter { w in !l.contains { $0.key.count > w.key.count && $0.key.contains(w.key) && Double($0.value.n) >= Double(w.value.n) * 0.8 } }.sorted { ($0.value.n, $0.key) > ($1.value.n, $1.key) }.map(\.key)
     }
+    /// The person's own words, the latest first.
+    static var own: [(word: String, heard: [String])] { (store.mine ?? [:]).sorted { ($0.value.at, $0.key) > ($1.value.at, $1.key) }.map { ($0.key, $0.value.heard) } }
+    /// Added by hand: one word or a whole list of them.
+    @discardableResult static func add(_ l: [String]) -> Int {
+        let new = l.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { (2...24).contains($0.count) }
+        guard !new.isEmpty else { return 0 }
+        edit { k in var m = k.mine ?? [:]; for w in new { if m[w] == nil { m[w] = .init() }; k.barred.remove(w) }; k.mine = m }
+        return new.count
+    }
+    static func remove(_ w: String) {
+        edit { k in k.mine?[w] = nil; k.seen[w] = nil; k.barred.insert(w); k.fixes = k.fixes.filter { $0.value != w }; k.guesses = k.guesses.filter { !$0.key.hasSuffix("→" + w) } }
+        if Prefs.words.contains(w) { Prefs.words.removeAll { $0 == w } }
+    }
+    /// A word that turned out to be another one. The model says which; it only counts when the person really said it, or something that sounds like it.
+    static func learn(_ w: String, heard: String?, said: String) -> Bool {
+        let w = w.trimmingCharacters(in: .whitespacesAndNewlines), s = said.lowercased()
+        guard (2...16).contains(w.count), !w.contains(where: { "，。！？,.!?\n".contains($0) }), !store.barred.contains(w) else { return false }
+        let h = heard.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { (2...16).contains($0.count) && $0.lowercased() != w.lowercased() && s.contains($0.lowercased()) ? $0 : nil }
+        guard s.contains(w.lowercased()) || h != nil || !Hearing.near(said, [w]).isEmpty else { return false }
+        edit { k in var m = k.mine ?? [:], o = m[w] ?? .init(); o.at = Date(); if let h, !o.heard.contains(h) { o.heard = [h] + o.heard.prefix(5) }; m[w] = o; k.mine = m }
+        // Twice the same slip, and it is put right before anyone sees it. Only between words that sound alike: "茶壶" may still be said.
+        if let h, !Hearing.near(h, [w]).isEmpty { proved(h, w) }
+        return true
+    }
+    /// What the talk has been about these last minutes; it is likely to come up again.
+    private nonisolated(unsafe) static var late: [(w: String, at: Double)] = []
+    static func lately(_ s: String) { let l = terms(s).filter { (2...6).contains($0.count) }.prefix(6); lock.withLock { late = Array((l.map { ($0, nowMs()) } + late.filter { x in !l.contains(x.w) }).prefix(16)) } }
+    static var recent: [String] { lock.withLock { late.filter { nowMs() - $0.at < 180_000 }.map(\.w) } }
     /// Everything dictation is checked against, the person's own words first.
-    static var all: [String] { var out = Prefs.words; for w in learned.prefix(120) where !out.contains(w) { out.append(w) }; return out }
+    static var all: [String] { var out = own.map(\.word); for w in Prefs.words where !out.contains(w) { out.append(w) }; for w in learned.prefix(120) where !out.contains(w) { out.append(w) }; return out }
 
     static func fix(_ s: String) -> String {
         let f = store.fixes

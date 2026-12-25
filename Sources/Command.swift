@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
 
+/// Something to wait for: words that appear or go, or a number in some part of the picture.
+enum Watch: Equatable { case text(String); case gone(String); case number(CGRect, String, Double) }
 enum Place: Equatable { case elem(Int); case at(Double, Double); case cell(String, Int, Int); case text(String); case beside(String, String) }
 
 extension Place { var byWords: Bool { switch self { case .text, .beside: return true; default: return false } } }
@@ -28,6 +30,8 @@ enum Command: Equatable {
     case waitText(String)
     /// Until the person has done the step shown to them.
     case waitUser
+    /// Until one of these holds, watched on this Mac alone; `every` so many seconds something may be done, such as loading the page again.
+    case waitUntil([Watch], every: Double, act: String?)
     case look(desktop: Bool)
     case screen(Int)
     case find(String)
@@ -52,6 +56,9 @@ enum Command: Equatable {
     case note(String)
     case remember(String)
     case forget(String)
+    /// A word that was misheard, as it is written, and what was heard instead.
+    case word(String, String?)
+    case unword(String)
     /// Only in reply to something said during a task: do this first, then go back.
     case interrupt
     /// Remember what is at this spot, by a name.
@@ -88,7 +95,7 @@ enum Command: Equatable {
         switch self {
         case .click(let p, _, let right): switch p { case .elem, .text, .beside: return !right; default: return false }
         case .key(let k): return k.allSatisfy { ["tab", "esc", "escape", "up", "down", "left", "right", "pageup", "pagedown", "home", "end"].contains($0.lowercased()) }
-        case .set, .pick, .scroll, .find, .read, .front, .zoom, .place, .wait, .waitText, .see, .plan, .tick, .note, .memo, .resume, .grid, .point, .sheet, .ink, .clear, .letters: return true
+        case .set, .pick, .scroll, .find, .read, .front, .zoom, .place, .wait, .waitText, .waitUntil, .see, .plan, .tick, .note, .memo, .word, .resume, .grid, .point, .sheet, .ink, .clear, .letters: return true
         case .type(let t): return !t.contains("\n")
         default: return false
         }
@@ -134,7 +141,29 @@ enum Parser {
         guard space == .milli, size.height <= 1000, size.width > 1000, xy.count >= 2 else { return false }
         return stride(from: 0, to: xy.count, by: 2).contains { xy[$0] > 1000 && xy[$0] <= size.width + 2 }
     }
-    static let verbs: Set<String> = ["click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "menus", "wait", "look", "find", "read", "zoom", "drag", "slide", "point", "sheet", "ink", "size", "clear", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "resume", "remember", "forget", "ignore", "shape", "reflex", "middle", "long", "move", "down", "up", "think", "js"]
+    /// wait until "下载完成" or "失败" / gone "缺货" / number 600 200 200 80 <= 5000 [every 60 key cmd+r]
+    static func vigil(_ a: [Token], _ line: String) -> ParseResult {
+        var l: [Watch] = [], every = 0.0, act: String?, k = 0
+        let how = "写法：wait until \"下载完成\" or \"失败\"，或 gone \"缺货\"，或 number 左 上 宽 高 <= 5000；要刷新就在后面加 every 60 key cmd+r"
+        while k < a.count {
+            let t = a[k].text.lowercased()
+            if a[k].quoted || !["or", "text", "gone", "number", "every", "and", "或"].contains(t) { guard a[k].text.count >= 1 else { return .bad(how) }; l.append(.text(a[k].text)); k += 1; continue }
+            switch t {
+            case "gone": guard k + 1 < a.count, !a[k + 1].text.isEmpty else { return .bad(how) }; l.append(.gone(a[k + 1].text)); k += 2
+            case "number":
+                let n = (1...4).compactMap { k + $0 < a.count ? Double(a[k + $0].text) : nil }
+                guard n.count == 4, k + 6 < a.count, [">=", "<=", ">", "<", "="].contains(a[k + 5].text), let v = Double(a[k + 6].text.replacingOccurrences(of: ",", with: "")) else { return .bad(how) }
+                l.append(.number(CGRect(x: n[0], y: n[1], width: n[2], height: n[3]), a[k + 5].text, v)); k += 7
+            case "every":
+                guard k + 1 < a.count, let v = Double(a[k + 1].text) else { return .bad(how) }; every = max(20, v)
+                guard let r = line.range(of: #"\bevery\s+[\d.]+\s*(s|秒)?\s*(do\s+)?"#, options: [.regularExpression, .caseInsensitive, .backwards]) else { return .bad(how) }
+                let x = line[r.upperBound...].trimmingCharacters(in: .whitespaces); act = x.isEmpty ? "key cmd+r" : x; k = a.count
+            default: k += 1
+            }
+        }
+        return l.isEmpty ? .bad(how) : .command(.waitUntil(l, every: every, act: act))
+    }
+    static let verbs: Set<String> = ["word", "click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "menus", "wait", "look", "find", "read", "zoom", "drag", "slide", "point", "sheet", "ink", "size", "clear", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "resume", "remember", "forget", "ignore", "shape", "reflex", "middle", "long", "move", "down", "up", "think", "js"]
     static func parse(_ raw: String, lenient: Bool = false) -> ParseResult {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("//") || s.hasPrefix("<") { return .blank }
@@ -267,6 +296,9 @@ enum Parser {
         case "menus": return .command(.menus(a.first?.text))
         case "wait", "sleep":
             guard let f = a.first else { return .command(.wait(500)) }
+            // "until" is easily left out; what follows says well enough what is meant.
+            if !f.quoted, f.text.lowercased() == "until" { return Self.vigil(Array(a.dropFirst()), s) }
+            if !f.quoted && ["gone", "text", "number"].contains(f.text.lowercased()) || f.quoted && a.dropFirst().contains(where: { !$0.quoted && ["or", "或", "every"].contains($0.text.lowercased()) }) { return Self.vigil(a, s) }
             if !f.quoted, ["user", "me", "person", "用户", "主人"].contains(f.text.lowercased()) { return .command(.waitUser) }
             if let n = Double(f.text), !f.quoted { return .command(.wait(max(50, min(10_000, Int(n < 20 ? n * 1000 : n))))) }
             return .command(.waitText(a.last!.text))
@@ -314,6 +346,10 @@ enum Parser {
             return l.isEmpty ? bad() : .command(.tick(l))
         case "note": return a.isEmpty ? bad() : .command(.note(a.map(\.text).joined(separator: " ")))
         case "remember": return a.isEmpty ? bad() : .command(.remember(a.map(\.text).joined(separator: " ")))
+        case "word":
+            guard let f = a.first else { return bad() }
+            if !f.quoted, f.text == "off" { return a.count > 1 ? .command(.unword(a[1].text)) : bad() }
+            return .command(.word(f.text, a.count > 1 ? a[1].text : nil))
         case "forget": return a.isEmpty ? bad() : .command(.forget(a.map(\.text).joined(separator: " ")))
         case "interrupt": return .command(.interrupt)
         case "shape", "pattern":
