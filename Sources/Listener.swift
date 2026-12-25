@@ -138,7 +138,11 @@ final class Listener: @unchecked Sendable {
 
     /// Of all the words this person uses, the few that sound like some part of what was heard. Rare words are written right 8 times in 36
     /// without being named, 22 times when named alone, and only 15 times among sixty others: so only what may be meant is named.
-    static func meant(_ heard: String) -> [String] { Hearing.near(heard, Hotwords.all + Hotwords.store.fixes.values.sorted() + Apps.spokenNames + Hotwords.recent, most: 4) }
+    static func meant(_ heard: String) -> [String] {
+        let app = Hearing.called(heard, Apps.titles, lately: Apps.lately)
+        return Array((app + near(heard).filter { !app.contains($0) }).prefix(4))
+    }
+    private static func near(_ heard: String) -> [String] { Hearing.near(heard, Hotwords.all + Hotwords.store.fixes.values.sorted() + Apps.spokenNames + Hotwords.recent, most: 4) }
     /// Listens without naming anything: a standing list of names made "Claude" into "Chrome" and "Codex" into "DeepSeek".
     /// Then once more where one of this person's words may have been meant. The second hearing only counts if it brings out
     /// such a word, with no less certainty, and leaves the rest of the sentence as it was: named words can also lead astray.

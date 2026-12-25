@@ -76,6 +76,16 @@ enum Chase {
         }
         return sum.k > 0 ? Spot(x: sum.x / sum.k, y: sum.y / sum.k) : nil
     }
+    /// Whether what is found over there really went there. A button that only changed its colour is still where it was,
+    /// and something alike that stood elsewhere all along is not it: where a thing arrives, the picture has changed.
+    static func came(_ l: Look, _ was: Small, _ now: Small, from: Spot, to: Spot) -> Bool {
+        let d = hypot(to.x - from.x, to.y - from.y)
+        if d <= 16 { return true }
+        if l.dots.count < 24, d > 40 { return false }
+        let x = Int(to.x.rounded()), y = Int(to.y.rounded())
+        let new = l.dots.filter { p in let u = x + p.x, v = y + p.y; guard (0..<was.w).contains(u), (0..<was.h).contains(v) else { return false }; let i = (v * was.w + u) * 3; return gap(was, i, now, i) > 54 }.count
+        return new * 10 >= l.dots.count * 4
+    }
     /// True when the spot now looks like its own surroundings: the thing is off it, not merely changed.
     static func left(_ was: Small, _ now: Small, at p: Spot) -> Bool {
         func mean(_ s: Small, _ a: Int, _ b: Int) -> [Int] {

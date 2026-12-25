@@ -245,6 +245,7 @@ extension Judge {
         let tail = said.split(whereSeparator: { "，。；！？,;!?".contains($0) }).last.map { String($0).folded } ?? ""
         if Self.stops.contains(f), hands.askedAt == nil || !Self.no.contains(f) { stopped(); hands.halt(); return }
         if mine, case .live = state, Self.stops.contains(tail) { stopped(); hands.halt(); return }
+        if hands.busy, u.who != .other, hands.askedAt == nil || !Self.no.contains(f), Talk.callsOff(said) { Trace.shared.log("called_off"); stopped(); hands.halt(); return }
         thaw()
         if let t = hands.askedAt {
             // A yes counts only if it was said after the question appeared.

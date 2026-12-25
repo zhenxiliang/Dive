@@ -23,9 +23,19 @@ enum Talk {
         let f = s.folded
         return ["不对", "不是", "错了", "别", "不要", "停", "改成", "换成", "取消", "算了", "等一下", "等等", "先不", "重新"].contains { f.hasPrefix($0) || f.count <= 12 && f.contains($0) }
     }
+    /// Dictating words to be put down as they are: people think about them while they speak.
+    static func isDictating(_ s: String) -> Bool { s.range(of: "(写|输入|打字|打上|填|回)(上|下|入|进去|一句|一段|一行)?[，, ]*[：:“\"「]", options: .regularExpression) != nil }
+    /// "好，这些任务先停下吧", "都别做了": calls off what is being done, in more words than one. Naming anything else, such as the music, is a request.
+    static func callsOff(_ s: String) -> Bool {
+        let c = s.split(whereSeparator: { "，。；、！？,;.!? ".contains($0) }).map { String($0).folded }.filter { !$0.isEmpty }
+        guard let last = c.last else { return false }
+        let what = "(这个|这些|那个|那些|刚才的?|所有的?|全部的?|手上的?)*(任务|事情|事儿?|活儿?)?"
+        return last.range(of: "^(好|好的|行|嗯|那|你|就|先|都|全|给我|快|赶紧|把|这样)*\(what)(先|都|全|全部|给我|赶紧|快)*(停|停下|停下来|停一下|停止|停了|停掉|别做|别弄|别搞|不做|不弄|不要做|不要弄|不用做|不用弄|取消|取消掉|打住)(了|吧|啊|呀|一下|它|掉)*$", options: .regularExpression) != nil
+    }
     /// The sentence stops where people pause to think, so give them longer.
     static func isDangling(_ s: String) -> Bool {
-        let t = s.trimmingCharacters(in: CharacterSet(charactersIn: " 。，、？！,.?!"))
+        // What is to be written down comes back in quotes, whether it is finished or not.
+        let t = s.trimmingCharacters(in: CharacterSet(charactersIn: " 。，、？！,.?!“”\"「」『』：:"))
         if s.hasSuffix("，") || s.hasSuffix("、") { return true }
         let tails = ["那个", "这个", "然后", "就是", "比如说", "比如", "的话", "如果", "因为", "所以", "但是", "还有", "以及", "一个", "里面", "上面", "现在", "你在", "帮我", "给我", "我想", "我要", "呃", "嗯", "在", "把", "给", "和", "跟", "的", "用", "从", "到", "让", "是", "对", "向", "说", "说一下", "说一声", "告诉他", "告诉她", "发消息", "发条消息", "发个消息", "发信息", "发条信息", "发个信息", "内容是", "就说", "回复", "或者", "你你"]
         // A verb still waiting for its object.

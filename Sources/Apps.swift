@@ -42,6 +42,15 @@ enum Apps {
         return out
     }
     private static var names: [String] = []
+    /// Apps that have come up in the last quarter of an hour, by the names they show.
+    nonisolated(unsafe) private static var spokenOf: [(String, Double)] = []
+    static var lately: [String] { lock.withLock { spokenOf.filter { nowMs() - $0.1 < 900_000 }.map(\.0) } }
+    static func mentioned(in s: String) {
+        let f = s.folded; guard f.count > 1 else { return }
+        for w in titles where w.folded.count > 2 && f.contains(w.folded) { lock.withLock { spokenOf.removeAll { $0.0 == w }; spokenOf.append((w, nowMs())); if spokenOf.count > 12 { spokenOf.removeFirst() } } }
+    }
+    /// The installed apps by the names they show.
+    static var titles: [String] { installed().map(\.name) }
     /// Every way an app is called out loud, system apps included.
     static var spokenNames: [String] {
         let all = installed()

@@ -45,6 +45,8 @@ import QuartzCore
     private var next = 0.0, watch: Task<Void, Never>?
     /// Whether anything is on show, for the button that wipes it off.
     var changed: (Bool) -> Void = { _ in }
+    /// Something new stands on the screen.
+    var added: () -> Void = {}
     /// Whether the picture has stayed as it was since then; nil when nobody is looking any more.
     var still: (Double) -> Bool? = { _ in nil }
     var empty: Bool { sheets.allSatisfy { $0.figures.isEmpty } }
@@ -462,6 +464,7 @@ import QuartzCore
         let mine = [l.under, l.over].compactMap { $0 }
         let r = f.words.map { place($0, s) } ?? f.box
         if let at { s.figures.insert((f, mine, r, block), at: at) } else { s.figures.append((f, mine, r, block)) }
+        added()
         appear(f, l.under, l.over)
         if s.kind != .over, f.words != nil || f.tips.1 { apart(s) }
         panes[s.pane].panel?.orderFrontRegardless()
@@ -676,6 +679,18 @@ import QuartzCore
     }
     /// What can be seen on the papers, as one number. Names do not count: the same shapes under new names are the same picture.
     var face: Int? { let l = parts; return l.isEmpty ? nil : l.map(\.look).hashValue }
+    /// What the papers cover, the way windows are placed: counted from the bottom of the first screen.
+    var covering: [CGRect] {
+        let h = NSScreen.screens.first?.frame.height ?? 0
+        return sheets.filter { !$0.figures.isEmpty }.flatMap { s -> [CGRect] in
+            let o = panes[s.pane].frame.origin
+            func up(_ r: CGRect) -> CGRect { CGRect(x: r.minX + s.shift.x + o.x, y: h - r.maxY - s.shift.y - o.y, width: r.width, height: r.height) }
+            // A line under words is there for the words: they count as well.
+            if s.kind == .over { return s.figures.map { f in up(CGRect(x: f.r.minX, y: f.r.minY - (f.r.height < 14 ? 20 : 0), width: f.r.width, height: f.r.height + (f.r.height < 14 ? 20 : 0))) } }
+            let r = s.figures.reduce(CGRect.null) { $0.union($1.r) }
+            return r.isNull ? [] : [up(r)]
+        }
+    }
     /// Each stroke on the papers by the name of the part it belongs to, and what it looks like.
     var parts: [(name: String, look: Int)] {
         sheets.filter { $0.kind != .over }.flatMap { $0.figures }.map { x in

@@ -393,7 +393,7 @@ import Speech
         if steady && !paused && !behind && quiet > Self.pauseMs && still > 40 { paused = true; on?(.pause(judged(now))) }
         // The second rule covers rooms too noisy for the silence rule.
         // A message being dictated has pauses for breath in it.
-        let wait = Talk.isDangling(text) ? 1700 : Safety.meansToSend(text) ? 1200 : Self.endMs
+        let wait = Talk.isDangling(text) ? 1900 : Talk.isDictating(text) ? 1500 : Safety.meansToSend(text) ? 1200 : Self.endMs
         let stale = still > max(1900, wait + 600) && (!better || answered && covered > clock - 0.6)
         if settled && quiet > wait && still > 60 || stale || nowMs() - began > 45_000 { end() }
     }

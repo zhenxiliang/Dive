@@ -82,7 +82,15 @@ import SwiftUI
         agent.sinceSpoke = { [weak self] in nowMs() - (self?.spokeAt ?? -1e12) }
         agent.overheard = { [weak self] in self?.aim.overheard($0) ?? "" }
         m.insist = { [weak self] in guard let self, let s = self.hud.model.offer else { return }; self.hud.model.offer = nil; self.ear.late(s) }
+        bubble.drawn = { [weak self] in self?.ink.covering ?? [] }; ink.added = { [weak self] in self?.bubble.makeWay() }
         if Prefs.headless { control = Control(self); control?.start(); Task.detached { _ = Apps.installed() }; return }
+        // Another app, another desktop, another screen: the bar comes along, what was said about the last place does not.
+        for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.bubble.left() }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { MainActor.assumeIsolated { self?.hud.follow() } }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { MainActor.assumeIsolated { self?.hud.follow() } } }
         menu(); keys()
         Task.detached { _ = Apps.installed() }
         // Words added by hand used to stand among the built-in ones.
@@ -238,6 +246,7 @@ import SwiftUI
         case .level(let v): let x = CGFloat(v); if abs(m.level - x) > 0.002 { m.level = x }
         case .partial(let u):
             Wall.shared.heard(); spokeAt = nowMs()
+            if m.heard.isEmpty { hud.follow() }
             m.heard = Hotwords.fix(u.text); m.offer = nil
             if !warmed { warmed = true; agent.preheat() }
             ear.partial(u)
@@ -249,6 +258,7 @@ import SwiftUI
             warmed = false
             // Lengths only: what was said is written down later, and only if it was meant for Dive.
             Trace.shared.log("heard", ["len": u.text.count, "early": quiet.0 == u.id && quiet.1 == u.text.folded, "quiet": Int(voice.silence), "who": "\(u.who)", "mixed": !u.words.isEmpty].merging(Prefs.headless ? ["s": u.text, "own": u.own, "turns": Voiceprint.shared.last] : [:]) { x, _ in x })
+            Task.detached(priority: .utility) { [t = u.text] in Apps.mentioned(in: t) }
             if Talk.isNoise(Talk.clean(u.text)), !agent.busy { m.heard = "" }
             ear.final(u)
         case .failed(let s): ear.lost(); m.mic = false; m.level = 0; m.status = s; Trace.shared.log("voice_error", ["e": s])
@@ -315,6 +325,7 @@ import SwiftUI
     func agent(show: [String]) { saidLog.append(show.joined(separator: "\n")); bubble.show(card: show) }
     func agent(ask: String) { saidLog.append(ask); bubble.show(ask, asking: true) }
     func agent(done: String) { bubble.show(done) }
+    func fresh() { bubble.dismiss() }
     func confirm(_ what: String, always: String?) async -> Bool? { await hud.confirm(what, always: always) }
     func cancelConfirm() { hud.resolve(false) }
     func cursor(to p: CGPoint, label: String, tap: Bool) { bubble.acted = (p, nowMs()); overlay.move(to: p, label, tap: tap) }
@@ -586,6 +597,7 @@ import SwiftUI
             guard let f = o["file"] as? String, let a = try? AVAudioFile(forReading: URL(fileURLWithPath: f)), let b = AVAudioPCMBuffer(pcmFormat: a.processingFormat, frameCapacity: AVAudioFrameCount(a.length)), (try? a.read(into: b)) != nil,
                   let w = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false), let k = AVAudioConverter(from: a.processingFormat, to: w), let c = AVAudioPCMBuffer(pcmFormat: w, frameCapacity: AVAudioFrameCount(Double(a.length) * 16000 / a.processingFormat.sampleRate) + 400) else { return ["error": "读不了"] }
             var given = false; k.convert(to: c, error: nil) { _, s in if given { s.pointee = .endOfStream; return nil }; given = true; s.pointee = .haveData; return b }
+            if let x = o["lately"] as? String { Apps.mentioned(in: x) }
             let h = await Listener.shared.read(Array(UnsafeBufferPointer(start: c.floatChannelData![0], count: Int(c.frameLength))), context: o["context"] as? String ?? "", draft: o["draft"] as? String ?? ""), g = o["twice"] == nil ? nil : await Listener.shared.hear(Array(UnsafeBufferPointer(start: c.floatChannelData![0], count: Int(c.frameLength))), thorough: true)
             return ["heard": h?.text ?? "", "sure": Int((h?.sure ?? 0) * 100), "own_sure": Int((g?.sure ?? 0) * 100), "ms": h?.ms ?? 0, "own": g?.text ?? "", "near": Listener.meant(h?.text ?? "")]
         case "words" where Prefs.headless:

@@ -60,6 +60,33 @@ enum SelfTest {
             t(a == same && g.deeds.map(\.name) == ["打给 •••", "把桌面上的截图删掉"] && g.deeds.map(\.sum.n) == [1, 2] && g.all.n == 5 && g.rest.n == 2 && abs(g.deeds[1].spent - 3200) < 1 && g.models.count == 2, "每件事的用量，存了再读")
         }
         t(Ledger.tokens(9876) == "9,876" && Ledger.tokens(428_000) == "42.8 万" && Ledger.tokens(400_000) == "40 万" && Ledger.tokens(1_060_000_000) == "10.60 亿" && Ledger.money(.init(n: 2, blind: 2)) == "没填价格" && Ledger.money(.init(n: 1, yuan: 0.0123)) == "0.012 元" && Ledger.long(200_000) == "3 分 20 秒", "用量的写法")
+        for x in ["好，这样任务先这些任务先停下吧，先停下。", "都别做了", "这个先停了吧", "把这些任务都取消", "行了，别弄了", "快停下来", "你先停一下吧"] { t(Talk.callsOff(x), "叫停 \(x)") }
+        for x in ["把音乐停下来", "别停", "停在第三页", "等下载停了告诉我", "取消订阅", "把闹钟取消", "不要停下来", "先打开计算器", "别做得太花"] { t(!Talk.callsOff(x), "不是叫停 \(x)") }
+        for x in ["在这个界面，写：“我想试一下新买的这个”", "输入“你好，我在"] { t(Talk.isDangling(x) && Talk.isDictating(x), "口述还没说完 \(x)") }
+        t(!Talk.isDangling("写：“明天见”") && !Talk.isDictating("帮我写一封邮件"), "口述说完了")
+        let apps = ["Longbridge", "Pages", "Books", "便笺", "Claude", "微信", "Google Chrome", "计算器", "备忘录", "日历", "Photos", "钉钉", "Lark", "QQ", "Telegram", "Safari浏览器"]
+        for x in ["现在帮我打开 Lombregge，看看英伟达最近三个月的走势", "打开language", "打开我的应用程序，让便笺。", "是我的应用程序，朗布瑞吉"] { t(Hearing.called(x, apps).contains("Longbridge"), "按发音找应用 \(x) \(Hearing.called(x, apps))") }
+        t(Hearing.called("打开我的应用程序，让便笺。", ["无边记", "文本编辑", "便笺", "Longbridge"], lately: ["Longbridge"]).first == "Longbridge", "刚提过的应用优先")
+        for x in ["打开微信", "打开维基百科", "打开便笺", "看看英伟达的走势", "打开 B 站搜一下"] { t(!Hearing.called(x, apps).contains("Longbridge"), "不乱猜 \(x) \(Hearing.called(x, apps))") }
+        do {
+            let v = CGRect(x: 0, y: 0, width: 1512, height: 940), z = CGSize(width: 460, height: 160), art = CGRect(x: 490, y: 180, width: 540, height: 560)
+            t(Bubble.place(z, at: CGPoint(x: 100, y: 500), in: v, off: []) == CGRect(x: 100, y: 340, width: 460, height: 160) && Bubble.place(z, at: CGPoint(x: 600, y: 500), in: v, off: [art]).intersection(art).isNull, "话不盖住画")
+            let lines = (0..<9).map { CGRect(x: 280, y: 200 + CGFloat($0) * 26, width: 380, height: 22) }, said = Bubble.place(z, at: CGPoint(x: 300, y: 420), in: v, off: lines)
+            t(lines.allSatisfy { !$0.intersects(said) }, "话也不盖住标出来的字")
+            for l in ["open \"open \\\"Longbridge\\\"\"", "open open \"Longbridge\"", "open \"Longbridge\""] { if case .command(.open(let n)) = Parser.parse(l) { t(n == "Longbridge", "打开写了两遍：\(l) → \(n)") } else { t(false, "打开写了两遍：\(l)") } }
+            for (l, n) in [("stay 5000", 5000), ("stay 5", 5000), ("stay 90000", 60000)] { if case .command(.stay(let m)) = Parser.parse(l) { t(m == n, "停满 \(l)") } else { t(false, "停满 \(l)") } }
+            // As they really came: the first in full, the second begun, the first once more, the second in full.
+            let told = ["最高 242", "最高 242，最低 118。", "从最高点", "最高 242，最低 118。", "从最高点跌了 51%。", "现在", "从最高点跌了 51%。", "现在反弹了 20%。"].reduce([String]()) { Bubble.join($0, $1, unread: true) }
+            t(told == ["最高 242，最低 118。", "从最高点跌了 51%。", "现在反弹了 20%。"], "几句话接着排，不重复、不留半句：\(told)")
+            t(Bubble.join(["一"], "二", unread: false) == ["二"] && Bubble.join([String(repeating: "长", count: 200)], String(repeating: "话", count: 100), unread: true) == [String(repeating: "话", count: 100)], "读完了就换掉，太长就去掉最早的")
+            let two = CGRect(x: 1512, y: -200, width: 2560, height: 1415), bar = CGRect(x: 520, y: 860, width: 472, height: 68), to = Stage.move(bar, from: v, to: two)
+            t(two.contains(to) && abs(to.midX - two.midX) < 2 && abs((two.maxY - to.maxY) - (v.maxY - bar.maxY)) < 1 && v.contains(Stage.move(CGRect(x: 3600, y: 1100, width: 472, height: 68), from: two, to: v)), "浮条换到另一块屏幕的同一个地方")
+            var px = [UInt8](repeating: 250, count: 320 * 200 * 3); for y in 150..<160 { for x in 250..<275 { for c in 0..<3 { px[(y * 320 + x) * 3 + c] = c == 1 ? 180 : 40 } } }
+            let k = Reflex.Small(w: 320, h: 200, px: px)
+            t(Agent.blank(k, CGPoint(x: 0.3, y: 0.7)) && !Agent.blank(k, CGPoint(x: 0.82, y: 0.775)) && !Agent.blank(k, CGPoint(x: 0.79, y: 0.775)) && !Agent.blank(nil, CGPoint(x: 0.3, y: 0.7)), "空白处不当成按钮")
+            let p = Brain.Pace(); let a = p.patience(small: false, at: 1000); for i in 0..<5 { p.took(3000, small: false, at: Double(i) * 1000) }
+            t(a == 1100 && p.patience(small: false, at: 6000) == 5400 && p.patience(small: true, at: 6000) == 1100 && p.patience(small: false, at: 90_000) == 1100, "都慢的时候不再补发")
+        }
         t(Safety.question("删除", ["a.png", "a.png", "b.png"], 11) == "删除选中的 11 个：a.png、b.png 等" && Safety.question("点击「删除」", ["合同.pdf"], 1) == "删除：合同.pdf" && Safety.question("删除", [], 0) == "删除选中的内容" && Safety.question("点击「全部删除」", [], 0) == "点击「全部删除」" && Safety.question("在微信发送：好", [], 1) == "在微信发送：好", "删除和发送前的问句")
         t(Hearing.near("打开克洛特的设置", ["Claude", "鹈鹕"]).first == "Claude" && Hearing.near("画一只提壶骑自行车", ["鹈鹕", "骆驼"]).first == "鹈鹕" && Hearing.near("今天天气不错", ["鹈鹕", "Claude"]).isEmpty, "按读音挑词")
         t(Hearing.agree("画一只提壶骑自行车", "画一只鹈鹕骑自行车", but: "鹈鹕") && !Hearing.agree("今天天气怎么样", "便笺怎么样鹈鹕", but: "鹈鹕") && !Hearing.agree("帮我把这个窗口关掉", "鹈鹕", but: "鹈鹕"), "重听只许换那一个词")
@@ -250,6 +277,15 @@ enum SelfTest {
                 t(f.map { hypot($0.x - x, $0.y - y) < 2 } ?? false, "动的东西找回来 \(x),\(y) → \(f.map { "\($0.x),\($0.y)" } ?? "没找到")")
             }
             t(Chase.pick(a, a, at: 52, 61) == nil, "没动就不追")
+            // A button that lights up, with its twin standing elsewhere all along: the click stays where it was meant.
+            func pair(_ lit: Bool) -> Reflex.Small {
+                var px = [UInt8](repeating: 245, count: 200 * 130 * 3)
+                func box(_ x0: Int, _ y0: Int, _ c: UInt8) { for y in y0..<(y0 + 5) { for x in x0..<(x0 + 8) where (x + y) % 3 != 0 { for k in 0..<3 { px[(y * 200 + x) * 3 + k] = c } } } }
+                box(60, 90, lit ? 245 : 60); box(100, 118, 60); return Reflex.Small(w: 200, h: 130, px: px)
+            }
+            let off = pair(false), lit = pair(true), was = Chase.pick(off, lit, at: 63, 92), twin = was.flatMap { w in Chase.find(w.look, in: lit, near: w.at).map { (w, $0) } }
+            t(twin.map { !Chase.came($0.0.look, off, lit, from: $0.0.at, to: $0.1) } ?? false, "按钮变色不算跑掉")
+            let gone = frame(150, 30); t(Chase.pick(a, gone, at: 52, 61).flatMap { k in Chase.find(k.look, in: gone, near: k.at).map { Chase.came(k.look, a, gone, from: k.at, to: $0) } } ?? false, "真跑过去的还算数")
             let v = Chase.speed([(0, .init(x: 10, y: 10)), (33, .init(x: 13.3, y: 10)), (66, .init(x: 16.6, y: 10))]); t(abs(v.x - 0.1) < 0.005 && abs(v.y) < 0.001, "速度")
         }
         // Tool-call markup is put back into plain commands.

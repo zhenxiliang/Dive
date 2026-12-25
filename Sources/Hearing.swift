@@ -4,7 +4,7 @@ import Foundation
 /// Repairs what dictation gets wrong. The system recogniser ignores custom vocabulary, so likely words are matched
 /// by sound here and passed on as hints; the model decides from the whole sentence.
 enum Hearing {
-    static let common = ["Chrome", "Safari", "YouTube", "DeepSeek", "ChatGPT", "Claude", "Codex", "GitHub", "Gemini", "Dive", "基模", "大模型", "基础模型", "多模态", "提示词", "智能体", "开源"]
+    static let common = ["Skydive", "Chrome", "Safari", "YouTube", "DeepSeek", "ChatGPT", "Claude", "Codex", "GitHub", "Gemini", "Dive", "基模", "大模型", "基础模型", "多模态", "提示词", "智能体", "开源"]
     /// Foreign names as Chinese speakers' words come out in dictation.
     private static let sounds: [String: String] = ["连击": "点击", "克鲁姆": "Chrome", "克罗姆": "Chrome", "克洛姆": "Chrome", "酷乐姆": "Chrome", "油吐伯": "YouTube", "优兔": "YouTube", "迪普西克": "DeepSeek", "克劳德": "Claude", "吉特哈布": "GitHub"]
 
@@ -94,6 +94,24 @@ enum Hearing {
         }
         return out.sorted { $0.d < $1.d }.prefix(most).map(\.w)
     }
+    /// What somebody asked to have opened, when there is no such app: the installed ones that sound most like it. "Lombregge", "language" and
+    /// even "让便笺" are how Longbridge came out. Freer than elsewhere, since an app is what is expected at that place.
+    /// `lately`: apps named a while ago, which are the likeliest to be named again.
+    static func called(_ s: String, _ apps: [String], most: Int = 2, sure: Bool = false, lately: [String] = []) -> [String] {
+        guard let r = s.range(of: "(打开|启动|切到|切换到|进入|回到|关掉|关闭|退出)(一下|我的|那个|这个|我|的|应用程序|应用|软件|程序|app|App|APP|叫|，|,|。| )*", options: [.regularExpression, .backwards]) ?? s.range(of: "(应用程序|应用|软件)(叫|是|，|,|。| )*", options: [.regularExpression, .backwards]) else { return [] }
+        let name = s[r.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " “”\"「」《》")).prefix { !"，。！？；、,!?;看然搜找查帮把吧”」》".contains($0) }.trimmingCharacters(in: .whitespaces)
+        let known = Set(apps.map(\.folded)); guard name.count > 1, name.count < 24, !known.contains(name.folded) else { return [] }
+        func sound(_ x: String) -> [Character] { var out: [Character] = [], cur = ""; for c in x { if isHan(c) { if !cur.isEmpty { out += frame(cur); cur = "" }; out += frame(pinyin(c)) } else if c.isLetter { cur.append(c) } }; if !cur.isEmpty { out += frame(cur) }; return out }
+        func letters(_ x: String) -> [Character] { Array(x.map { isHan($0) ? pinyin($0) : String($0).lowercased() }.joined().filter(\.isLetter)) }
+        let a = sound(name), b = letters(name); guard a.count > 1 else { return [] }
+        let l = apps.compactMap { w -> (String, Double)? in
+            let x = sound(w), y = letters(w); guard x.count > 2, y.count > 3 else { return nil }
+            let d = Double(distance(a, x)) / Double(max(a.count, x.count)), e = Double(distance(b, y)) / Double(max(b.count, y.count))
+            let again = !sure && lately.contains(w)
+            return d <= (again ? 0.65 : 0.5) && d + e <= (sure ? 0.9 : again ? 1.4 : 1.22) ? (w, d + e - (again ? 0.6 : 0)) : nil
+        }
+        return l.sorted { $0.1 < $1.1 }.prefix(most).map(\.0)
+    }
     /// Whether two hearings of one sentence are the same but for one word.
     static func agree(_ a: String, _ b: String, but w: String) -> Bool {
         let bare: (String) -> [Character] = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }, x = bare(a), y = bare(b.replacingOccurrences(of: w, with: ""))
@@ -129,7 +147,8 @@ enum Hearing {
         return out.filter { seen.insert($0.0).inserted }
     }
     static func note(_ s: String) -> String {
-        let h = hints(s, words: Hotwords.all).prefix(5)
-        return h.isEmpty ? "" : "\n[听写提示] 这句话是语音听写来的，这些词可能听错了：" + h.map { "「\($0.heard)」也许是「\($0.maybe)」" }.joined(separator: "，") + "。按整句意思判断。"
+        let h = hints(s, words: Hotwords.all).prefix(5), a = called(s, Apps.titles, sure: true)
+        return (h.isEmpty ? "" : "\n[听写提示] 这句话是语音听写来的，这些词可能听错了：" + h.map { "「\($0.heard)」也许是「\($0.maybe)」" }.joined(separator: "，") + "。按整句意思判断。")
+            + (a.isEmpty ? "" : "\n[听写提示] 要打开的那个名字，这台 Mac 上没有；读音最像的已装应用是：\(a.joined(separator: "、"))")
     }
 }

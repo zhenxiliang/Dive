@@ -118,13 +118,13 @@ final class Brain {
 
     /// Occasionally a request stalls for seconds. If nothing has arrived by then, a twin is sent and the first to speak wins.
     func stream(_ msgs: [Msg], think: Bool, role: String = "fast", heat: Double = 0, why: Wall.Why = .command, onTail: @escaping (String) -> Void = { _ in }, onLine: @escaping (String) -> Void) async throws -> Gen {
-        let race = Race(), p = Models.pick(role)
+        let race = Race(), p = Models.pick(role), patience = Pace.shared.patience(small: why == .weigh)
         return try await withThrowingTaskGroup(of: Gen?.self) { group in
             for i in 0..<2 {
                 group.addTask {
                     // A slower, dearer model must not be paid twice for its ordinary pace.
                     if i == 1 {
-                        try await Task.sleep(for: .milliseconds(!p.genuine ? 10_000 : think ? 5000 : 1100))
+                        try await Task.sleep(for: .milliseconds(!p.genuine ? 10_000 : think ? max(5000, patience) : patience))
                         guard race.quiet else { return nil }
                         Trace.shared.log("hedge")
                     }
@@ -142,6 +142,20 @@ final class Brain {
             }
             while let r = try await group.next() { if let r { group.cancelAll(); return r } }
             throw BrainError.empty
+        }
+    }
+    /// How long requests have taken to answer lately. A twin helps when one request is stuck. When all of them are slow, because the line is full
+    /// or the service is, it only fills the line further: then it is held back until this one is slow even by that measure.
+    final class Pace: @unchecked Sendable {
+        static let shared = Pace()
+        private let l = NSLock()
+        private var big: [(Double, Double)] = [], little: [(Double, Double)] = []
+        func took(_ ms: Double, small: Bool, at t: Double = nowMs()) { l.withLock { if small { little = (little + [(ms, t)]).suffix(5) } else { big = (big + [(ms, t)]).suffix(5) } } }
+        /// Three or more in the last minute, and most of them slow.
+        var slow: Bool { let v = l.withLock { big }.filter { nowMs() - $0.1 < 60_000 }.map(\.0).sorted(); return v.count > 2 && v[v.count / 2] > 1300 }
+        func patience(small: Bool, at t: Double = nowMs()) -> Int {
+            let v = l.withLock { small ? little : big }.filter { t - $0.1 < 60_000 }.map(\.0).sorted()
+            return v.count < 3 ? 1100 : Int(min(6000, max(1100, v[v.count / 2] * 1.8)))
         }
     }
     private final class Race: @unchecked Sendable {
@@ -170,7 +184,7 @@ final class Brain {
             ] + (m.closeup.map { [["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + $0.base64EncodedString()]]] } ?? [])]
         }]
         var refuses = Models.all.first { $0.id == p.id }?.refuses ?? p.refuses
-        var answer: (URLSession.AsyncBytes, URLResponse)?
+        var answer: (URLSession.AsyncBytes, URLResponse)?, sent = 0
         let t0 = nowMs()
         for _ in 0..<6 {
             var body = core
@@ -180,7 +194,7 @@ final class Brain {
             r.httpMethod = "POST"
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            r.httpBody = try JSONSerialization.data(withJSONObject: body)
+            r.httpBody = try JSONSerialization.data(withJSONObject: body); sent = r.httpBody?.count ?? 0
             let (bytes, resp) = try await session.bytes(for: r)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 200 { answer = (bytes, resp); break }
@@ -200,7 +214,7 @@ final class Brain {
         defer {
             let u = g.usage, guess = u.prompt == 0
             let size = guess ? msgs.reduce(0) { $0 + Int(Double($1.text.count) * 0.62) + ($1.image == nil ? 0 : 960) } : u.prompt
-            Trace.shared.log("bill", ["in": size, "hit": guess ? -1 : u.cached, "out": guess ? Int(Double(g.text.count) * 0.7) : u.output, "est": guess, "why": why.rawValue, "model": who.model])
+            Trace.shared.log("bill", ["in": size, "hit": guess ? -1 : u.cached, "out": guess ? Int(Double(g.text.count) * 0.7) : u.output, "est": guess, "why": why.rawValue, "model": who.model, "kb": sent / 1024])
             Meter.add(input: size, hit: guess ? -1 : u.cached, out: guess ? Int(Double(g.text.count) * 0.7) : u.output, by: Models.all.first { $0.id == who.id } ?? who, wait: g.ttft)
         }
         var pending = ""
@@ -216,7 +230,7 @@ final class Brain {
                 g.usage = Usage(prompt: u["prompt_tokens"] as? Int ?? 0, cached: u["prompt_cache_hit_tokens"] as? Int ?? (u["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0, output: u["completion_tokens"] as? Int ?? 0)
             }
             guard let d = ((o["choices"] as? [[String: Any]])?.first?["delta"]) as? [String: Any], let c = d["content"] as? String, !c.isEmpty else { continue }
-            if g.ttft == 0 { g.ttft = nowMs() - t0; if !claim() { throw CancellationError() } }
+            if g.ttft == 0 { g.ttft = nowMs() - t0; Pace.shared.took(g.ttft, small: why == .weigh); if !claim() { throw CancellationError() } }
             g.text += c
             pending += c
             while let i = pending.firstIndex(where: \.isNewline) {
@@ -278,7 +292,8 @@ final class Brain {
     front                把目标窗口露出来；状态提示窗口被挡住或不在当前桌面、而你又必须看画面时用
     place left           摆放目标窗口：left right top bottom full center；换屏幕加编号，如 place full 2
     menu "文件" "新建"    直接执行菜单栏命令；menus "文件" 列出某个菜单的内容
-    wait 500 / wait "文字"   等若干毫秒 / 等某段文字出现
+    wait 500 / wait "文字"   等画面，变好了就提前结束 / 等某段文字出现
+    stay 5000   停满这么久，给用户看（用户说“停五秒”）
     wait until "下载完成" or "失败"   一直等到画面里出现这些字，写几个都行，先到先算。由本机盯着，等多久都不花钱，等到了你才会收到新画面。也可以等 gone "缺货"（这些字消失）、number 左 上 宽 高 <= 5000（那里的数字到了）。网页自己不会变的，后面加 every 60 key cmd+r，每 60 秒刷新一次。“……了告诉我”“盯着”“等到……叫我”都用它，不要一轮一轮地看；等的字照画面上会写的写，失败的写法也写上；等到了先看清楚再告诉他
     wait user            停在这里，等用户自己动手点或打字。他动了，你才会收到新画面；等着不花钱
     look                 停下来看最新画面；look desktop 看目标所在的整块屏幕，look desktop 2 看第 2 块屏

@@ -62,12 +62,34 @@ struct BubbleView: View {
     }
 }
 
+/// The screen the person is at: where the pointer has just been moved, or else where the window in front of them is.
+@MainActor enum Stage {
+    static var screen: NSScreen? {
+        let all = NSScreen.screens; guard all.count > 1 else { return all.first }
+        let mouse = all.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+        if CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved) < 3, let mouse { return mouse }
+        if let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != getpid(), let w = AX.mainWindow(f.processIdentifier) {
+            let r = AX.rect(w), h = all[0].frame.height, c = CGPoint(x: r.midX, y: h - r.midY)
+            if r.width > 100, let s = all.first(where: { $0.frame.contains(c) }) { return s }
+        }
+        return mouse ?? NSScreen.main ?? all.first
+    }
+    /// The same place on another screen: as far from the middle and from the top as before, and wholly on it.
+    nonisolated static func move(_ f: CGRect, from a: CGRect, to b: CGRect) -> CGRect {
+        let x = b.midX + (f.midX - a.midX) / max(1, a.width) * b.width - f.width / 2, y = b.maxY - (a.maxY - f.maxY) - f.height
+        return CGRect(x: min(max(x, b.minX + 4), max(b.minX + 4, b.maxX - f.width - 4)), y: min(max(y, b.minY + 4), max(b.minY + 4, b.maxY - f.height - 4)), width: f.width, height: f.height)
+    }
+}
+
 @MainActor final class Bubble {
     private let m = BubbleModel()
     private let panel: NSPanel
     private let host: NSHostingView<BubbleView>
     private var hide: Task<Void, Never>?
     private var origin = CGPoint.zero
+    /// Drawings on the screen, in the same coordinates as the bubble: it stays off them where there is room.
+    var drawn: () -> [CGRect] = { [] }
+    private var shownAt = -1e12
     /// Last place Dive acted, in global top-left coordinates.
     var acted: (CGPoint, Double)?
 
@@ -90,7 +112,7 @@ struct BubbleView: View {
             let r = AX.rect(w)
             if r.width > 200 { return CGPoint(x: r.midX - 160, y: h - r.minY - r.height * 0.62) }
         }
-        let s = NSScreen.main?.visibleFrame ?? .zero
+        let s = Stage.screen?.visibleFrame ?? .zero
         return CGPoint(x: s.midX - 160, y: s.minY + s.height * 0.4)
     }
     /// Results stay until closed or until the next request.
@@ -103,20 +125,48 @@ struct BubbleView: View {
         m.scale = Prefs.letters; m.rows = card; m.text = card.joined(separator: "\n"); m.asking = false
         fit(card.dropFirst().map { ($0, 16 * m.scale) } + [(t, 14 * m.scale)])
     }
+    private var parts: [String] = [], lastAt = -1e12
+    nonisolated static func reading(_ s: String) -> Double { (Double(s.count) * 0.11 + 1) * 1000 }
+    /// Sentences come while they are still being written, and the end of one may be told after the beginning of the next:
+    /// each goes to its own place. No more is kept than can be read in one go.
+    nonisolated static func join(_ l: [String], _ t: String, unread: Bool) -> [String] {
+        var l = l
+        if let i = l.lastIndex(where: { $0.hasPrefix(t) || t.hasPrefix($0) }) { if t.count > l[i].count { l[i] = t }; return l }
+        l = unread ? l + [t] : [t]
+        while l.count > 1, l.reduce(0, { $0 + $1.count }) > 260 { l.removeFirst() }
+        return l
+    }
     /// `more` keeps the bubble in place while the sentence is still being written.
     func show(_ s: String, asking: Bool = false, more: Bool = false) {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, !Prefs.headless else { return }
         hide?.cancel()
-        if !panel.isVisible || (m.text != t && !t.hasPrefix(m.text)) { origin = focus() }
-        m.scale = Prefs.letters; m.rows = []; m.text = t; m.asking = asking
-        fit([(t, m.size)])
+        // Said in several goes, faster than anyone reads: what follows goes underneath, not in its place.
+        let unread = panel.isVisible && !m.asking && m.rows.isEmpty && !asking && nowMs() - lastAt < Self.reading(parts.last ?? "")
+        let had = parts; parts = asking ? [t] : Self.join(parts, t, unread: unread)
+        let whole = parts.joined(separator: "\n")
+        if !panel.isVisible || had.first != parts.first && !(parts.first ?? "").hasPrefix(had.first ?? "\n") { origin = focus() }
+        lastAt = nowMs(); m.scale = Prefs.letters; m.rows = []; m.text = whole; m.asking = asking
+        fit([(whole, m.size)])
         if more { return }
         hide = Task { [weak self] in
             // About as long as it takes to read, and never while the pointer rests on it.
-            var left = asking ? 25.0 : max(4, Double(t.count) * 0.16 + 2.5)
+            var left = asking ? 25.0 : min(24, max(4, Double(whole.count) * 0.11 + 2.5))
             while left > 0, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(250)); if self?.m.hover != true { left -= 0.25 } }
             if !Task.isCancelled { self?.dismiss() }
+        }
+    }
+    /// Something was drawn after this was said: make way for it.
+    private var making = false
+    func makeWay() {
+        guard panel.isVisible, !making else { return }; making = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self else { return }; making = false
+            guard panel.isVisible, !m.hover else { return }
+            let v = (NSScreen.screens.first { $0.frame.contains(self.origin) } ?? NSScreen.main)?.visibleFrame ?? .zero, l = drawn(), now = panel.frame
+            guard l.contains(where: { $0.intersects(now) }) else { return }
+            let to = Self.place(now.size, at: origin, in: v, off: l)
+            if to != now { panel.setFrame(to, display: true, animate: true) }
         }
     }
     private func fit(_ lines: [(String, CGFloat)]) {
@@ -126,9 +176,9 @@ struct BubbleView: View {
         host.layoutSubtreeIfNeeded()
         if !m.rows.isEmpty, host.fittingSize.height > v.height * 0.72 { m.room = v.height * 0.72 - 90; m.tall = true; host.layoutSubtreeIfNeeded() }
         let z = host.fittingSize
-        let x = min(max(origin.x, v.minX + 8), v.maxX - z.width - 8), y = min(max(origin.y - z.height, v.minY + 8), v.maxY - z.height - 8)
-        panel.setFrame(NSRect(x: x, y: y, width: z.width, height: z.height), display: true)
+        panel.setFrame(Self.place(z, at: origin, in: v, off: drawn()), display: true)
         panel.invalidateShadow()
+        if !panel.isVisible { shownAt = nowMs() }
         panel.orderFrontRegardless()
     }
     /// Tests only: shows a result card and clicks its close button.
@@ -144,5 +194,16 @@ struct BubbleView: View {
         dismiss()
         return closed
     }
-    func dismiss() { hide?.cancel(); panel.orderOut(nil); m.text = ""; m.rows = []; m.hover = false }
+    /// Where it was meant to be, unless a drawing is there and somewhere along the edge is not.
+    nonisolated static func place(_ z: CGSize, at o: CGPoint, in v: CGRect, off l: [CGRect]) -> CGRect {
+        func fit(_ x: CGFloat, _ y: CGFloat) -> CGRect { CGRect(x: min(max(x, v.minX + 8), v.maxX - z.width - 8), y: min(max(y, v.minY + 8), v.maxY - z.height - 8), width: z.width, height: z.height) }
+        func over(_ r: CGRect) -> CGFloat { l.reduce(0) { let i = $1.intersection(r); return $0 + (i.isNull ? 0 : i.width * i.height) } }
+        let first = fit(o.x, o.y - z.height); if over(first) < 1 { return first }
+        let edge = [fit(v.midX - z.width / 2, v.minY), fit(v.maxX, v.minY), fit(v.minX, v.minY), fit(v.maxX, v.midY - z.height / 2), fit(v.minX, v.midY - z.height / 2), fit(v.maxX, v.maxY), fit(v.minX, v.maxY)]
+        return edge.map { ($0, over($0)) }.min { $0.1 < $1.1 }.map { $0.1 < over(first) * 0.8 ? $0.0 : first } ?? first
+    }
+    /// They have gone somewhere else, to another app or another desktop: what was said about the last place does not follow them there.
+    /// A question stays, and so does a list, which they may want to work through.
+    func left() { if panel.isVisible, !m.asking, m.rows.isEmpty, !m.hover, nowMs() - shownAt > 2500 { dismiss() } }
+    func dismiss() { hide?.cancel(); panel.orderOut(nil); m.text = ""; m.rows = []; m.hover = false; parts = [] }
 }

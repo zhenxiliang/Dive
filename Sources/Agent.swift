@@ -10,6 +10,8 @@ import Vision
     func agent(show: [String])
     func agent(ask: String)
     func agent(done: String)
+    /// Something new is being done: what was shown about the last thing goes away.
+    func fresh()
     /// `always`: a place where the person may choose not to be asked again before a message goes out.
     func confirm(_ what: String, always: String?) async -> Bool?
     func cancelConfirm()
@@ -78,10 +80,17 @@ import Vision
         let main = l.first { x in !["打开", "启动", "切到", "切换到", "回到"].contains { x.hasPrefix($0) } || x.count > 12 } ?? l.first ?? goal
         return (main.hasPrefix("把") ? String(main.dropFirst()) : main).replacingOccurrences(of: "^(先去|先|再去|再|去|继续)", with: "", options: .regularExpression).split(separator: " ").joined(separator: " ").replacingOccurrences(of: "打开 网页", with: "打开网页").oneLine.clipped(18)
     }
+    /// They want to hear about it when it happens: "下载完了告诉我", "有货了叫我".
+    nonisolated static func tells(_ goal: String) -> Bool { goal.range(of: "(告诉|通知|提醒|叫|喊|跟|和)(我|一声|一下)|盯着|盯住|守着", options: .regularExpression) != nil }
     private func interrupt(_ raw: String) {
         guard busy else { begin(raw, .none); return }
         // Something that is over in a moment is finished first.
+        // Unless it only sits there waiting for something. Nobody waits for that: it is put aside if they asked to be told, and is over if not.
+        if mission == nil, job == nil, !vigilOf.isEmpty {
+            guard Self.tells(goalNow) else { Trace.shared.log("moved_on"); Ledger.shared.end(deed, .done, goalNow); follow = []; abort(); ui?.cancelConfirm(); begin(raw, .none); return }
+        } else {
         guard mission != nil || job != nil else { follow.append(raw); tell(); return }
+        }
         let f = Frame(goal: goalNow, mission: mission, memo: memo, missionAt: missionAt, grids: grids, history: history, job: job, deed: deed, target: target, window: targetWindow, tab: (targetWindow ?? AX.mainWindow(target)).flatMap { AX.currentTab($0) }, spent: Meter.task)
         Trace.shared.log("switch", ["depth": shelf.count + 1])
         shelf.append(f); if shelf.count > 3 { shelf.removeFirst() }
@@ -154,7 +163,7 @@ import Vision
     /// Milliseconds since the person last said anything.
     var sinceSpoke: () -> Double = { 1e9 }
     /// Taking down a message: what is said next is most likely more of it, however little it sounds like a command.
-    private var telling: Bool { busy && (wrote || Safety.meansToSend(goalNow)) }
+    private var telling: Bool { busy && (wrote || Safety.meansToSend(goalNow) || Talk.isDictating(goalNow)) }
     /// Places the person has said yes to in this task; the second and third message there are part of the same yes.
     private var granted = Set<String>()
     /// The request this one continues, when its messages have gone out already.
@@ -258,6 +267,8 @@ import Vision
         只处理这句话，从下面几种里选一种写：
         - 只是问你一句，不用操作就能回答：写 say "回答"，再写 done ""
         - 手上的事做完以后再做的动作，而且不看新画面也能确定怎么做：直接写命令，只写这句话新加的，手上任务本来就要做的不要写。目标一律用上面的文字，不用编号和坐标。手上的事一完，本机会马上执行
+        - 是在纠正手上这件事：你听错了、开错了、找错了对象，他在说真正要的是哪个：只写 instead "改正以后的完整要求"，把手上任务里没变的部分也写进去。手上做错的会立刻停掉，照新的做
+        - 叫你停下、别做了、都不用做了：只写 halt
         - 是另一件独立的事，而且他要现在就做，比如打开别的应用、给谁发消息、查个东西：只写 interrupt。手上的任务会先停下，这件事做完再自动接着做
         - 要你以后都这样做：写 remember "一句话概括"
         - 其他情况，比如改变了手上任务的要求，或要看了画面才知道怎么做：只写 look
@@ -283,6 +294,14 @@ import Vision
                     self.inbox.removeAll { $0.id == id }
                     Trace.shared.log("side", ["kind": "remember", "ms": Int(nowMs() - t0)])
                     over = true; g.cancel()
+                case .halt:
+                    Trace.shared.log("side", ["kind": "halt", "ms": Int(nowMs() - t0)])
+                    over = true; g.cancel(); self.stop(); return
+                case .instead(let t):
+                    // What it was doing was a mistake from the start: nothing of it is wanted, nor what had been lined up behind it.
+                    Trace.shared.log("side", ["kind": "instead", "ms": Int(nowMs() - t0)])
+                    over = true; g.cancel(); self.follow = []; self.abort(); self.ui?.cancelConfirm(); Input.unfocus(); self.carries = true
+                    self.begin(t, .none); return
                 case .interrupt:
                     Trace.shared.log("side", ["kind": "interrupt", "ms": Int(nowMs() - t0)])
                     self.inbox.removeAll { $0.id == id }
@@ -303,6 +322,7 @@ import Vision
     func release(_ goal: String) {
         guard hold != .none else { return }
         if hold == .live { goalNow = goal; if var j = job { j.goal = goal; j.save(); job = j } }
+        if hold != .live { ui?.fresh() }
         hold = .none; tell()
         if phase == .thinking { set("在看", .thinking) }
     }
@@ -383,6 +403,8 @@ import Vision
         // A follow-up still means the app the last task was about, unless the person has since moved elsewhere.
         else if !asking, !(target != 0 && nowMs() - lastEnd < 180_000 && front() == frontAtEnd) { targetWindow = nil; if let f = front() { target = f } }
         asking = false
+        // What was said about the last matter is over. On a mere guess it stays: they may only be thinking aloud.
+        if h == .none || h == .live { ui?.fresh() }
         set(h == .live ? "边听边做" : h == .none ? "在看" : "在听", .thinking)
         goalNow = text; tell()
         turn = Task { [weak self, deed] in await Ledger.$deed.withValue(deed) { await self?.run(text, e, from) } }
@@ -622,6 +644,7 @@ import Vision
             Trace.shared.log("stray", ["dots": t.look.dots.count, "from": [Int(t.at.x), Int(t.at.y)], "to": f.map { [Int($0.x), Int($0.y)] } ?? []])
             // Something small and solid left the spot and is nowhere to be seen. A spot that merely looks different is not that.
             guard let at = f else { return t.look.dots.count >= 20 && was.sameScene(now) && Chase.left(was, now, at: ask) ? .gone : .still }
+            guard Chase.came(t.look, was, now, from: t.at, to: at) else { return .still }
             return hypot(at.x - t.at.x, at.y - t.at.y) > 1.5 ? .moved(t.look, at, Chase.offset(asked: ask, t.at, at)) : .still
         }.value
     }
@@ -636,7 +659,7 @@ import Vision
                 last = at
                 guard let s = Reflex.small(pb) else { return nil }
                 let v = Chase.speed(seen), prev = seen.last, guess = prev.map { Chase.Spot(x: $0.s.x + v.x * (at - $0.at), y: $0.s.y + v.y * (at - $0.at)) } ?? from
-                guard let p = Chase.find(l, in: s, near: guess, reach: prev == nil ? nil : 22) else { if seen.isEmpty { return nil }; break }
+                guard let p = Chase.find(l, in: s, near: guess, reach: prev == nil ? 60 : 22) else { if seen.isEmpty { return nil }; break }
                 seen.append((at, p)); box = c; size = (s.w, s.h)
             }
             guard let p = seen.last else { return nil }
@@ -687,6 +710,7 @@ import Vision
 
     private func finish(_ e: Int, _ s: String, _ p: Phase = .idle) {
         guard e == epoch else { return }
+        if drew, paperWas != nil, !kin { amends = 0 }
         busy = false; if s == "在听", p == .idle { Ledger.shared.drop(deed) } else { Ledger.shared.end(deed, p == .asking ? .asked : .done, asking ? nil : goalNow) }
         hold = .none; inbox.forEach { $0.side?.cancel() }; inbox = []; later = []; inRound = false; frozen = false; acted = false; rest()
         if mission != nil { Trace.shared.log("mission_end", ["rounds": rounds, "auto": nerves.reduce(0) { $0 + $1.fired }, "s": s, "sec": Int((nowMs() - missionAt) / 1000)]) }
@@ -712,7 +736,7 @@ import Vision
         var receipts: [String] = []
         var wantImage = true, desktop = false, screen: Int?, stuck = false
         var stale = 0, badLines = 0, repeats = 0, firstAct = 0.0, tried: [Int: Int] = [:], triedFrom: [Int: Double] = [:], lastSig = 0, idleRounds = 0, poked = false, changed = true
-        Trace.shared.log("turn", ["goal": goal]); ui?.ink.task += 1; refused = []; erased = []; aftermath = ""; warned = false; script = nil; beyond = 0; strewn = []; length = 0; glimpse = ""; chime = false; vigilOf = ""; paperWas = nil; pair = nil; redrew = false; plotted = false; draft = ""; posted = ""; desk = nil; unsent = false; if said.count > 6000 { said = String(said.suffix(3000)) }; said += "\n" + goal
+        Trace.shared.log("turn", ["goal": goal]); ui?.ink.task += 1; refused = []; erased = []; aftermath = ""; warned = false; script = nil; beyond = 0; strewn = []; length = 0; glimpse = ""; chime = false; vigilOf = ""; paperWas = nil; pair = nil; redrew = false; plotted = false; if !drew || paperless { amends = 0 }; drew = false; draft = ""; posted = ""; desk = nil; unsent = false; if said.count > 6000 { said = String(said.suffix(3000)) }; said += "\n" + goal
         goalNow = goal
         note += Hearing.note(goal)
         note += "\n[现在] \(Self.today())"
@@ -930,7 +954,7 @@ import Vision
             } }
             if hold == .none, !pore { set("在看", .thinking) }
 
-            var prose = "", onward = false, ran: [String] = [], halted = false, looked = false, raised = false, inert = 0, again = 0, lastRan = "", end: Outcome?
+            var prose = "", onward = false, ran: [String] = [], halted = false, looked = false, raised = false, inert = 0, blank = 0, again = 0, lastRan = "", end: Outcome?
             let roundAt = nowMs()
             reading: for await l in lines {
                 guard live(e) else { g.cancel(); return }
@@ -1017,6 +1041,12 @@ import Vision
                     let long = !calm && nowMs() - roundAt > 6000 && ran.count > 3
                     if again >= 5 || long { history.append("\(clock)  " + (again >= 5 ? "同一条命令连着做了 \(again) 遍" : "这一轮已经做了 6 秒，画面早就变了") + "，剩下的没有做"); halted = true; g.cancel(); break }
                 }
+                // Feeling its way along, a hair further each time, and nothing on the screen answers: it would go on until it is cut off.
+                if mission == nil, case .ok(let m) = r { if m.hasSuffix("画面没看出变化") { blank += 1 } else if case .wait = c {} else { blank = 0 } }
+                if blank >= 4 {
+                    receipts.append("[注意] 连着 \(blank) 下画面都没有变，剩下的没有做。先看画面，换一个办法"); Trace.shared.log("stall", ["n": blank, "ran": ran.count])
+                    halted = true; wantImage = true; g.cancel(); break
+                }
                 // A few steps written out again and again without looking in between: the model has fallen into its own rhythm.
                 if let (few, times) = Self.rhythm(ran) {
                     let why = "同样的 \(few) 步连着做了 \(times) 遍，剩下的没有做。先看画面，确认它真的有用再继续"
@@ -1094,7 +1124,8 @@ import Vision
                 receipts.append("[没有变化] 你这次写的和屏幕上原来那张每一笔都一样，他看到的还是老样子，不能说改好了。" + (glimpse.isEmpty ? "" : "没听过你们说话的人只看这张图，说：「\(glimpse)」。") + "他说的是「\(goal.clipped(80))」，在他眼里现在这张就不对。先看第二张图里它实际像什么，再换一套画法，用 ```svg screen 从头画。原来的画法已经从记录里拿掉了。要是看清楚以后，你觉得画的已经是他要的，就用 ask 说你看到的是什么，问他具体哪里不对")
                 for i in msgs.indices where msgs[i].role == "assistant" { msgs[i].text = msgs[i].text.replacingOccurrences(of: "```svg[\\s\\S]*?(```|$)", with: "（画了一张图）", options: .regularExpression) }
                 slipped = true; wantImage = true; continue
-            case .done where mission == nil && redrew && inbox.isEmpty && compared < 2 && !plotted && paperWas != nil:
+            // Worth the seconds it takes only when they have had to ask again: a first change, or another picture altogether, is simply shown.
+            case .done where mission == nil && redrew && inbox.isEmpty && compared < 1 && amends > 1 && kin && !plotted && paperWas != nil:
                 compared += 1; redrew = false
                 set("在看改得对不对", .thinking); let now = ui?.ink.paper(); pair = paperWas.flatMap { w in now.flatMap { Ink.beside(w.picture, $0) } }
                 let kept = paperWas.flatMap { w in ui?.ink.untouched(w.parts) } ?? [], hid = paperWas.flatMap { w in ui?.ink.covered(since: w.turns) } ?? [], fresh = Set(ui?.ink.parts.map(\.look) ?? []).subtracting(paperWas?.parts.map(\.look) ?? []).count
@@ -1134,7 +1165,7 @@ import Vision
             case .done(let s):
                 // They may be looking elsewhere by now.
                 if chime, !Prefs.headless { NSSound(named: "Glass")?.play() }; chime = false
-                Trace.shared.log("done", ["ms": Int(nowMs() - t0), "steps": step, "s": s]); if job != nil, let l = shown { ui?.agent(show: l) } else if !spoke { ui?.agent(done: s) }; finish(e, s.isEmpty ? "完成" : s); return
+                Trace.shared.log("done", ["ms": Int(nowMs() - t0), "steps": step, "s": s]); if job != nil, let l = shown { ui?.agent(show: l) } else if !spoke, !(drew && ui?.ink.face != nil) { ui?.agent(done: s) }; finish(e, s.isEmpty ? "完成" : s); return
             case .ask(let q): asking = true; Wall.shared.question(); ui?.agent(ask: q); finish(e, q, .asking); return
             // "Not meant for me" dismisses the remark, never the work in hand.
             case .ignore where job != nil || mission != nil || step > 1:
@@ -1199,7 +1230,8 @@ import Vision
         if job != nil, msgs.count > 70 { msgs.removeSubrange(1..<(msgs.count - 29)); if msgs[1].role == "assistant" { msgs.remove(at: 1) } }
         if mission != nil, msgs.count > 26 { msgs.removeSubrange(1..<(msgs.count - 9)); if msgs[1].role == "assistant" { msgs.remove(at: 1) } }
         let full = msgs.indices.filter { msgs[$0].role == "user" && msgs[$0].brief != nil }
-        guard full.count > (mission == nil ? Self.keep : 4) else { return }
+        // Pictures already sent are cheap to send again, but only on a line that has room for them.
+        guard full.count > (Brain.Pace.shared.slow ? 1 : mission == nil ? Self.keep : 4) else { return }
         for i in full.dropLast(1) { msgs[i].text = msgs[i].brief!; msgs[i].brief = nil; msgs[i].image = nil; msgs[i].closeup = nil }
     }
 
@@ -1582,9 +1614,18 @@ import Vision
     }
     /// The papers as they were before this request touched them, whether they have been drawn on since, and whether by the local plotter.
     private var paperWas: (picture: Data, face: Int, parts: [(name: String, look: Int)], turns: Int)?, redrew = false, plotted = false, pair: Data?
+    /// Something was drawn for this request: the drawing is the answer. And how many requests in a row have changed one that was there.
+    private var drew = false, amends = 0
     private func redraw() {
         if !redrew, paperWas == nil, let i = ui?.ink, let f = i.face, let p = i.paper() { paperWas = (p, f, i.parts, i.turns) }
         redrew = true
+        if !drew { drew = true; if paperWas != nil { amends += 1 } }
+    }
+    private var paperless: Bool { ui?.ink.face == nil }
+    /// Still the same picture, going by what its parts are called, and not one of something else.
+    private var kin: Bool {
+        guard let w = paperWas else { return false }
+        let a = Set(w.parts.map(\.name)), b = Set(ui?.ink.parts.map(\.name) ?? []); return Double(a.intersection(b).count) >= 0.25 * Double(max(1, min(a.count, b.count)))
     }
     /// Typed and still standing there; and what has left the field by Return.
     private var draft = "", posted = "", desk: AXUIElement?
@@ -1815,7 +1856,7 @@ import Vision
             if mission == nil, el == nil, let why = rut.blocked(q, now: nowMs(), look: was) { return .ok(why) }
             var verdict = Safety.label(label, role: role, app: appName())
             // Nothing readable at the spot: let the request itself decide whether to ask.
-            if verdict == .ok, el == nil, label.isEmpty, mission == nil || Safety.isChat(appName()), let w = Safety.risk(in: goalNow + "\n" + (job?.goal ?? "")) { verdict = .confirm("点击画面上圈出的位置（你的要求涉及「\(w)」）") }
+            if verdict == .ok, el == nil, label.isEmpty, !Self.blank(small(), q), mission == nil || Safety.isChat(appName()), let w = Safety.risk(in: goalNow + "\n" + (job?.goal ?? "")) { verdict = .confirm("点击画面上圈出的位置（你的要求涉及「\(w)」）") }
             if verdict == .ok, label.isEmpty, role != "text", Safety.isMoney(appName()) { verdict = .confirm("点击\(appName())里圈出的位置（看不出它是什么按钮）") }
             if verdict != .ok, el == nil { ui?.cursor(to: pt, label: label.clipped(14), tap: false) }
             let had = !draft.isEmpty && verdict != .ok && field(pid)?.contains(draft.prefix(12)) == true
@@ -1860,6 +1901,11 @@ import Vision
             if let from, await turned(pid, from, expected: leads, e) { _ = await view.settle(since: nowMs(), quiet: 90, cap: 450); return .ok("到了新的一页") }
             // A new frame is not yet an answer: on a bare spot, compare what is actually shown.
             if moved, el == nil, let was, let now = small(), Effects.changed(was, now).isEmpty { moved = false }
+            // Some apps fetch first and show later. Told too soon that nothing happened, the same thing gets pressed twice.
+            if !moved, el == nil, let was {
+                let t = nowMs()
+                while live(e), nowMs() - t < 700, !moved { try? await Task.sleep(for: .milliseconds(40)); if let now = small(), !Effects.changed(was, now).isEmpty { moved = true; _ = await view.settle(since: nowMs(), quiet: 60, cap: 300) } }
+            }
             // Read the control back rather than trusting that the click did what was meant.
             if let el, ["checkbox", "switch", "radio", "popup"].contains(el.role) {
                 let v = AX.attr(el.ref, kAXValueAttribute), t = (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
@@ -2024,6 +2070,9 @@ import Vision
                 if moved, await loaded(pid) { break }
             }
             return .ok("")
+        case .stay(let ms):
+            while live(e), nowMs() - at < Double(ms) { try? await Task.sleep(for: .milliseconds(50)) }
+            return .ok("停满了")
         case .waitText(let t):
             set("等「\(t.clipped(12))」出现", .waiting)
             while live(e), nowMs() - at < 10_000 {
@@ -2132,7 +2181,7 @@ import Vision
             guard Hotwords.learn(w, heard: h, said: said) else { return .ok("没有记：他没说过听着像「\(w.clipped(12))」的词") }
             Trace.shared.log("word", ["len": w.count, "heard": h != nil]); return .ok("")
         case .unword(let w): guard said.contains(w) || !Hearing.near(said, [w]).isEmpty else { return .ok("没有改") }; Hotwords.remove(w); return .ok("以后不再按「\(w)」听")
-        case .interrupt: return .ok("")
+        case .interrupt, .instead, .halt: return .ok("")
         case .memo(let m): memo = m.clipped(1200); return .ok("")
         case .shape(let n, let p, let size):
             guard let look = shapeLook ?? seenShot?.look ?? small() else { return .fail("画面还没准备好") }
@@ -2469,6 +2518,15 @@ import Vision
     /// Accessibility counts only when it describes a real control; otherwise the text on the spot is read on this Mac.
     /// `sharp`: for a reflex, which acts again and again without anybody looking: a control is asked for its name every time, and a drawn spot
     /// is read again as soon as it looks the least bit different. `drawn`: on a drawn picture this spot needs no reading.
+    /// Nothing but background around that spot, as in an empty text field: there is no button there to be careful about.
+    nonisolated static func blank(_ k: Reflex.Small?, _ q: CGPoint) -> Bool {
+        guard let k else { return false }
+        let x = Int(q.x * Double(k.w)), y = Int(q.y * Double(k.h)); var lo = [255, 255, 255], hi = [0, 0, 0]
+        // Wider than any button without words on it, whose own colour is even as well.
+        let side = k.w / 10; guard x > side, y > 3, x + side < k.w, y + 3 < k.h else { return false }
+        for b in (y - 3)...(y + 3) { for a in (x - side)...(x + side) { for c in 0..<3 { let v = Int(k.px[(b * k.w + a) * 3 + c]); lo[c] = min(lo[c], v); hi[c] = max(hi[c], v) } } }
+        return zip(lo, hi).allSatisfy { $1 - $0 < 14 }
+    }
     private func under(_ p: CGPoint, _ pid: pid_t, _ crop: CGRect, sharp: Bool = false, drawn: Bool = false) async -> (String, String) {
         let view = self.view, q = CGPoint(x: (p.x - crop.minX) / max(1, crop.width), y: (p.y - crop.minY) / max(1, crop.height))
         let began = nowMs()

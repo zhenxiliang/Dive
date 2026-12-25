@@ -197,9 +197,18 @@ final class FirstClickView<V: View>: NSHostingView<V> {
         var f = panel.frame
         let top = f.maxY
         f.size = NSSize(width: 472, height: h)
-        if first, let s = NSScreen.main?.visibleFrame { f.origin = NSPoint(x: s.midX - 236, y: s.maxY - h - 6) } else { f.origin.y = top - h }
+        if first, let s = Stage.screen?.visibleFrame { f.origin = NSPoint(x: s.midX - 236, y: s.maxY - h - 6) } else { f.origin.y = top - h }
         panel.setFrame(f, display: true)
         panel.invalidateShadow()
+    }
+    /// Goes to the screen the person is at, to the same place on it. Also when the one it was on has been unplugged.
+    func follow() {
+        guard !Prefs.headless, let to = Stage.screen else { return }
+        let on = NSScreen.screens.max { let a = $0.frame.intersection(panel.frame), b = $1.frame.intersection(panel.frame); return (a.isNull ? 0 : a.width * a.height) < (b.isNull ? 0 : b.width * b.height) }
+        let gone = on.map { $0.frame.intersection(panel.frame).isNull } ?? true
+        guard gone || on != to else { return }
+        panel.setFrame(gone ? CGRect(x: to.visibleFrame.midX - 236, y: to.visibleFrame.maxY - panel.frame.height - 6, width: panel.frame.width, height: panel.frame.height) : Stage.move(panel.frame, from: on!.visibleFrame, to: to.visibleFrame), display: true)
+        panel.orderFrontRegardless()
     }
     /// Tests only: shows the real bar for a moment and clicks it the way a person would, without touching the pointer or giving it focus first.
     func press(_ spots: [CGPoint], wait ms: Int, how: String) async -> [String] {
