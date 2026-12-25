@@ -180,6 +180,8 @@ struct SettingsView: View {
         var icon: String { switch self { case .start: "checklist"; case .general: "gearshape"; case .voice: "waveform"; case .apps: "square.grid.2x2"; case .words: "character.book.closed"; case .privacy: "hand.raised"; case .cost: "yensign.circle" } }
     }
     var tall = 560.0
+    /// Turns the open window to another page.
+    static let turn = PassthroughSubject<Page, Never>()
     /// Closes the window and starts listening.
     var begin: () -> Void = {}
     @State var page = Page.start
@@ -228,10 +230,11 @@ struct SettingsView: View {
         }
         .frame(width: 680, height: tall)
         .onReceive(clock) { _ in m.refresh() }
+        .onReceive(Self.turn) { page = $0 }
     }
     @ViewBuilder private var hearing: some View {
         if let p = ears.progress {
-            ProgressView(value: p) { Text("正在下载 \(EarModel.standard.title)，\(Int(p * 100))%") }
+            ProgressView(value: p) { Text("正在下载 \(EarModel.standard.title)，\(Int(p * 100))%" + ears.from) }
             HStack { Text("下完会自己用上，不用重开。").foregroundStyle(.secondary); Spacer(); Button("暂停") { ears.pause() } }
         } else if let c = ears.installed {
             Toggle(isOn: $m.betterEar) {
@@ -243,7 +246,7 @@ struct SettingsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("现在用的是系统自带的听写，英文名和应用名常常听错。")
-                    Text(ears.note.isEmpty ? "换成 \(EarModel.standard.title)，在这台 Mac 上识别，声音不会传出去。" : ears.note).foregroundStyle(.secondary)
+                    Text(!ears.note.isEmpty ? ears.note : ears.held == .offline ? "连上网就会自己下载 \(EarModel.standard.title)。" : "换成阿里的千问 \(EarModel.standard.title)，在这台 Mac 上识别，声音不会传出去。").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("下载 \(EarModel.standard.gigabytes)") { ears.fetch(.standard) }.buttonStyle(.borderedProminent).tint(Color(red: 0.06, green: 0.55, blue: 0.53))

@@ -167,6 +167,8 @@ enum Prefs {
         get { headless ? testDeclined : d.bool(forKey: "earDeclined") }
         set { if headless { testDeclined = newValue } else { d.set(newValue, forKey: "earDeclined") } }
     }
+    /// The person has been told, once, what is being fetched and why.
+    static var earTold: Bool { get { d.bool(forKey: "earTold") } set { if !headless { d.set(newValue, forKey: "earTold") } } }
     /// Go by the owner's voice, once it has been learned.
     static var onlyMe: Bool {
         get { headless || d.object(forKey: "onlyMe") as? Bool ?? true }

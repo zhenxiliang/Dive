@@ -50,6 +50,7 @@ enum SelfTest {
         eq("wait gone \"Out of stock\" every 60 key cmd+r", .waitUntil([.gone("Out of stock")], every: 60, act: "key cmd+r")); eq("wait \"完成\" or \"失败\"", .waitUntil([.text("完成"), .text("失败")], every: 0, act: nil))
         do { let v = Wall(), t0 = 1e9; for k in 0..<8 { _ = v.ration(now: t0 + Double(k)) }; v.command(true, now: t0 + 10); v.dismissed(); v.command(false, now: t0 + 20); let a = v.ration(now: t0 + 30) > 0; v.command(true, now: t0 + 40); v.command(false, now: t0 + 50); t(a && v.ration(now: t0 + 60) == 0, "误触发一次，不放宽节流") }
         t(Aim.whole("给小王发消息，说我今天晚点到") && Aim.whole("告诉妈妈我周末不在") && !Aim.whole("给小王发消息说然后") && !Aim.whole("跟小王说到"), "说完了没有")
+        t(Safety.question("删除", ["a.png", "a.png", "b.png"], 11) == "删除选中的 11 个：a.png、b.png 等" && Safety.question("点击「删除」", ["合同.pdf"], 1) == "删除：合同.pdf" && Safety.question("删除", [], 0) == "删除选中的内容" && Safety.question("点击「全部删除」", [], 0) == "点击「全部删除」" && Safety.question("在微信发送：好", [], 1) == "在微信发送：好", "删除和发送前的问句")
         t(Hearing.near("打开克洛特的设置", ["Claude", "鹈鹕"]).first == "Claude" && Hearing.near("画一只提壶骑自行车", ["鹈鹕", "骆驼"]).first == "鹈鹕" && Hearing.near("今天天气不错", ["鹈鹕", "Claude"]).isEmpty, "按读音挑词")
         t(Hearing.agree("画一只提壶骑自行车", "画一只鹈鹕骑自行车", but: "鹈鹕") && !Hearing.agree("今天天气怎么样", "便笺怎么样鹈鹕", but: "鹈鹕") && !Hearing.agree("帮我把这个窗口关掉", "鹈鹕", but: "鹈鹕"), "重听只许换那一个词")
         t(Updates.newer("0.22", than: "0.21") && Updates.newer("0.10", than: "0.9") && !Updates.newer("0.21", than: "0.21") && !Updates.newer("0.9", than: "0.22"), "版本先后")

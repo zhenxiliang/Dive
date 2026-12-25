@@ -3,7 +3,7 @@ import Foundation
 import Network
 
 /// Speech models that run on this Mac. The files come from Hugging Face or its Chinese counterpart ModelScope, which hold the very same ones,
-/// once, and only when the person asks for them.
+/// once.
 struct EarModel: Equatable, Sendable {
     struct Part: Equatable, Sendable { let name: String, remote: String, size: Int64, sum: String }
     let id: String, title: String, repo: String, parts: [Part]
@@ -172,15 +172,31 @@ final class Listener: @unchecked Sendable {
     @Published private(set) var progress: Double?
     @Published private(set) var note = ""
     @Published private(set) var installed = EarModel.current
-    private var job: Task<Void, Never>?
+    /// Why it has not begun by itself: no network, or one that is paid for by the amount.
+    enum Held { case offline, metered }
+    @Published private(set) var held: Held?
+    /// Where the pieces are coming from, as people call it.
+    @Published private(set) var source = ""
+    var from: String { source.isEmpty ? "" : source == "魔搭" ? "，从魔搭下载" : "，从 \(source) 下载" }
+    var finished: () -> Void = {}
+    private var job: Task<Void, Never>?, net: NWPathMonitor?, falls = 0
     func refresh() { let c = EarModel.current; if c != installed { installed = c } }
     /// At the start: out of the installer if it came with one, otherwise from the network, unless the person has once said no.
     func provide(_ m: EarModel = .standard) {
-        guard installed == nil, job == nil, Prefs.betterEar else { return }
+        guard installed == nil, job == nil, net == nil, Prefs.betterEar else { return }
         guard let from = m.packed else {
             guard !Prefs.earDeclined else { return }
-            // A gigabyte is not to go over a phone's connection unasked.
-            let w = NWPathMonitor(); w.pathUpdateHandler = { p in w.cancel(); guard p.status == .satisfied, !p.isExpensive, !p.isConstrained else { return }; Task { @MainActor in if EarStore.shared.installed == nil { EarStore.shared.fetch(m) } } }
+            // A gigabyte is not to go over a phone's connection unasked. It begins as soon as there is another one.
+            let w = NWPathMonitor(); net = w
+            w.pathUpdateHandler = { p in
+                let on = p.status == .satisfied, paid = p.isExpensive || p.isConstrained
+                Task { @MainActor in
+                    let s = EarStore.shared
+                    guard s.net === w else { return }
+                    guard on, !paid else { s.held = on ? .metered : .offline; return }
+                    if s.installed == nil { s.fetch(m) }
+                }
+            }
             w.start(queue: .global(qos: .utility)); return
         }
         let to = m.folder
@@ -201,9 +217,10 @@ final class Listener: @unchecked Sendable {
     }
     func fetch(_ m: EarModel) {
         guard job == nil else { return }
+        net?.cancel(); net = nil; held = nil
         progress = 0; note = ""; Prefs.earDeclined = false
         job = Task {
-            defer { job = nil; progress = nil; refresh() }
+            defer { job = nil; progress = nil; source = ""; refresh(); if installed != nil { falls = 0; finished() } }
             do {
                 try FileManager.default.createDirectory(at: m.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let room = (try? m.folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
@@ -215,15 +232,20 @@ final class Listener: @unchecked Sendable {
                     before += p.size
                 }
                 note = ""; Listener.shared.wake()
+            } catch let e as URLError where e.code != .cancelled && falls < 5 {
+                // Gone for a while, as a network will be. What has been fetched is kept.
+                falls += 1; note = "网络断了，过一会儿自己接着下"; let wait = 20.0 * Double(falls)
+                Task { try? await Task.sleep(for: .seconds(wait)); if !Prefs.earDeclined { self.provide(m) } }
             } catch is CancellationError { note = "已暂停，下次接着下" }
             catch { note = (error as? URLError)?.code == .cancelled ? "已暂停，下次接着下" : "没下完：\(error is URLError ? "两个下载源都连不上，看看网络" : error.localizedDescription)。再点一次继续" }
         }
     }
-    func pause() { Prefs.earDeclined = true; job?.cancel() }
+    func pause() { Prefs.earDeclined = true; net?.cancel(); net = nil; held = nil; job?.cancel() }
     func remove() { Prefs.earDeclined = true; Listener.shared.stop(); try? FileManager.default.removeItem(at: EarModel.standard.folder); refresh() }
 
     #if DEV
     func stopForTest() { job?.cancel() }
+    func pretend(_ h: Held?) { held = h }
     /// Places a test pretends cannot be reached.
     nonisolated(unsafe) static var down: [String] = []
     #endif
@@ -259,20 +281,25 @@ final class Listener: @unchecked Sendable {
         if got > p.size { try f.truncate(atOffset: 0); got = 0 }
         tell(got)
         var places = got < p.size ? await rank(m.links(p), size: p.size) : []
+        func told() { let h = places.first?.host() ?? ""; Task { @MainActor in shared.source = h.contains("modelscope") ? "魔搭" : h.contains("huggingface") ? "Hugging Face" : "" } }
+        told()
+        // Pieces of about three seconds each, waiting included: the bar moves on a slow line, and little is lost between pieces on a fast one.
+        var step = min(chunk, 1 << 20)
         while got < p.size {
             try Task.checkCancellation()
-            let n = min(chunk, p.size - got)
+            let n = min(step, p.size - got), began = nowMs()
             var d = Data(), tries = 0
             while true {
                 do { d = try await piece(places[0], got, n, wait: 30); break }
                 catch {
                     // The other place takes over at once; only when both have failed is there a pause.
-                    try Task.checkCancellation(); tries += 1; places.append(places.removeFirst())
+                    try Task.checkCancellation(); tries += 1; places.append(places.removeFirst()); told()
                     Trace.shared.log("ears_place", ["to": places[0].host() ?? "", "tries": tries])
                     if tries >= 6 { throw error }; if tries % places.count == 0 { try await Task.sleep(for: .seconds(Double(tries))) }
                 }
             }
             try f.write(contentsOf: d); got += Int64(d.count); tell(got)
+            step = min(chunk, max(256 << 10, Int64(Double(n) / max(1, nowMs() - began) * 3000)))
         }
         try f.synchronize()
         // Not the file it should be: start over next time rather than run something unknown.

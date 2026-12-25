@@ -4,7 +4,7 @@ import Speech
 /// On-device recognition. Audio never leaves the Mac. The system's dictation tells when somebody speaks and where the words lie;
 /// what they said is read from the same sound by the better model (Listener), if it is there.
 @MainActor final class Voice {
-    enum Event { case partial(Utterance), lull(Utterance), pause(Utterance), resumed(Int), final(Utterance), level(Float), failed(String) }
+    enum Event { case partial(Utterance), lull(Utterance), pause(Utterance), resumed(Int), final(Utterance), level(Float), failed(String), fetching(Bool) }
     var on: ((Event) -> Void)?
     private(set) var running = false
 
@@ -213,11 +213,12 @@ import Speech
     }
 
     private func prepare() async throws -> AVAudioFormat {
-        let zh = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "zh-CN")) ?? Locale(identifier: "zh_CN")
-        // The system model is shared, but each app has to reserve the language before it counts as installed.
-        if await !AssetInventory.reservedLocales.contains(where: { $0.identifier == zh.identifier }) { _ = try? await AssetInventory.reserve(locale: zh) }
-        let t = SpeechTranscriber(locale: zh, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [.audioTimeRange])
-        if await AssetInventory.status(forModules: [t]) != .installed { throw Self.problem("系统还没装好中文听写，请先在系统设置的键盘听写里启用普通话") }
+        let t = await Dictation.transcriber()
+        if await !Dictation.shared.here(t) {
+            on?(.fetching(true)); let ok = await Dictation.shared.provide()
+            guard ok else { throw Self.problem("系统的中文听写没装上，先打字也行。连上网再点一次麦克风") }
+            if running { on?(.fetching(false)) }
+        }
         let a = SpeechAnalyzer(modules: [t], options: .init(priority: .userInitiated, modelRetention: .processLifetime))
         guard let want = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [t]) else { throw Self.problem("没有可用的音频格式") }
         let (seq, cont) = AsyncStream<AnalyzerInput>.makeStream()
@@ -418,5 +419,60 @@ import Speech
         cut = finals.last.map { max($0.0.end, cut) } ?? cut
         if !volatile.isEmpty { cut = meter.time; let a = analyzer, c = cut; Task { try? await a?.finalize(through: c) } }
         text = ""; rough = ""; volatile = ""; finals = []; paused = false; lulled = false; fresh()
+    }
+}
+
+/// The system's own dictation in Chinese. It tells where a sentence begins and ends, whichever model writes it down, so without it nothing
+/// is heard at all. Not every Mac has it. Then the system fetches it, once, and nobody has to go looking for a switch.
+@MainActor final class Dictation: ObservableObject {
+    static let shared = Dictation()
+    @Published private(set) var progress: Double?
+    @Published private(set) var missing = false
+    private var job: Task<Bool, Never>?
+    #if DEV
+    /// A Mac without it: how many seconds it takes to come, or less than nothing when it cannot be had.
+    static var pretend: Double?
+    #endif
+
+    static func transcriber() async -> SpeechTranscriber {
+        let zh = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "zh-CN")) ?? Locale(identifier: "zh_CN")
+        // The system model is shared, but each app has to reserve the language before it counts as installed.
+        if await !AssetInventory.reservedLocales.contains(where: { $0.identifier == zh.identifier }) { _ = try? await AssetInventory.reserve(locale: zh) }
+        return SpeechTranscriber(locale: zh, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults], attributeOptions: [.audioTimeRange])
+    }
+    @discardableResult func here(_ t: SpeechTranscriber) async -> Bool {
+        var ok = await AssetInventory.status(forModules: [t]) == .installed
+        #if DEV
+        if Self.pretend != nil { ok = false }
+        #endif
+        if missing == ok { missing = !ok }
+        return ok
+    }
+    /// However many ask for it, it is fetched once.
+    func provide() async -> Bool {
+        if let job { return await job.value }
+        let j = Task { await fetch() }; job = j
+        let ok = await j.value; job = nil
+        Trace.shared.log("dictation", ["ok": ok]); return ok
+    }
+    private func fetch() async -> Bool {
+        let t = await Self.transcriber()
+        if await here(t) { return true }
+        progress = 0; defer { progress = nil }
+        #if DEV
+        if let s = Self.pretend {
+            for i in 0..<20 where s > 0 { progress = Double(i) / 20; try? await Task.sleep(for: .seconds(s / 20)) }
+            if s > 0 { Self.pretend = nil }
+            return await here(t)
+        }
+        #endif
+        do {
+            if let r = try await AssetInventory.assetInstallationRequest(supporting: [t]) {
+                let watch = Task { while !Task.isCancelled { progress = min(1, max(0, r.progress.fractionCompleted)); try? await Task.sleep(for: .milliseconds(300)) } }
+                defer { watch.cancel() }
+                try await r.downloadAndInstall()
+            }
+        } catch { Trace.shared.log("voice_error", ["e": "dictation \((error as NSError).domain) \((error as NSError).code)"]) }
+        return await here(t)
     }
 }

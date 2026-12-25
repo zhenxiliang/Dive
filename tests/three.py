@@ -92,12 +92,15 @@ def direct(app, f, line, after):
     until(lambda: not st()["busy"] or st()["confirm"], 30)
     if st()["confirm"]: why = "；办完了还想再动：" + st()["confirm"]; call({"op": "deny"}); until(lambda: not st()["busy"], 20)
     got = sorted(sum([json.loads(x).get("names", []) for x in list(open(f))[k:]], [])); call({"op": "stop"}); call({"op": "direct"}); show("圈", got == sorted(after) and not why, time.time() - t0, "【不用问】" + line, f"删掉了 {got}{why}")
+def named(q, want):
+    """问得清不清楚：一两样要写出名字，多了要写对数目。"""
+    return all(w in q for w in want) if len(want) < 3 else f"{len(want)} 个" in q
 def ring(app, f, line, want, answer, after=None, cap=30, more=None):
     """want：问的时候圈着的几行；answer：同意 / 拒绝 / 一句改主意的话。after：最后真正删掉（发出）的。"""
     N[0] += 1; t0 = time.time(); k = sum(1 for _ in open(f)); call({"op": "overhear", "text": line}); why = []
     if not until(lambda: st()["confirm"], cap): show("圈", False, time.time() - t0, line, "没有问；说：" + (st()["said"][-1:] or [""])[0][:80]); call({"op": "stop"}); return
     time.sleep(.35); q = st()["confirm"]; p = [x for x in places() if x["name"] == "要动的" and not x["text"]]; shot(app, f"圈{N[0]}")
-    good = all(w in q for w in want) and len(p) == (len(want) if app == "FileLab" else 1); why.append(f"问：{q}；圈了 {len(p)} 处")
+    good = named(q, want) and len(p) == 0; why.append(f"问：{q}；圈了 {len(p)} 处")
     if answer == "同意": call({"op": "grant", "to": q[:12]})
     elif answer == "拒绝": call({"op": "deny"})
     else:
@@ -105,7 +108,7 @@ def ring(app, f, line, want, answer, after=None, cap=30, more=None):
         until(lambda: not st()["confirm"], 4)
         if not until(lambda: st()["confirm"], cap): good = False; why.append("改主意以后没有再问")
         else:
-            time.sleep(.35); q = st()["confirm"]; p = [x for x in places() if x["name"] == "要动的" and not x["text"]]; shot(app, f"圈{N[0]}改"); why.append(f"再问：{q}；圈了 {len(p)} 处"); good = good and all(w in q for w in more) and len(p) == len(more); call({"op": "grant", "to": q[:12]})
+            time.sleep(.35); q = st()["confirm"]; p = [x for x in places() if x["name"] == "要动的" and not x["text"]]; shot(app, f"圈{N[0]}改"); why.append(f"再问：{q}；圈了 {len(p)} 处"); good = good and named(q, more) and len(p) == 0; call({"op": "grant", "to": q[:12]})
     # 办完以后还想动别的，就是错，哪怕最后没动成。
     until(lambda: not st()["busy"] or st()["confirm"], cap)
     if st()["confirm"]: good = False; why.append("办完了还想再动：" + st()["confirm"]); call({"op": "deny"})

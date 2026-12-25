@@ -225,13 +225,12 @@ import QuartzCore
     private func turn(_ s: Sheet) { s.root.setAffineTransform(s.fit.concatenating(CGAffineTransform(translationX: s.shift.x, y: s.shift.y))) }
     /// What a question on the bar is about, marked where it lies until it has been answered.
     static let asked = "要动的"
-    func stake(_ rects: [CGRect], _ words: String, tie: Tie?) {
-        guard let first = rects.first, let hue = Svg.colour("#ff9500") else { return }
-        open(.over, nil, crop: tie?.from ?? first, tie: tie, fresh: true)
+    func stake(_ r: CGRect, tie: Tie?) {
+        guard let hue = Svg.colour("#ff9500") else { return }
+        open(.over, nil, crop: tie?.from ?? r, tie: tie, fresh: true)
         guard let s = current else { return }; current = nil
-        for r in rects.prefix(40) { let b = r.insetBy(dx: -3, dy: -2), k = min(9, b.height / 2, b.width / 2); add(Figure(path: CGPath(roundedRect: b, cornerWidth: k, cornerHeight: k, transform: nil), fill: hue.copy(alpha: 0.12), stroke: hue, width: 3).named(Self.asked), to: s) }
-        guard !words.isEmpty else { return }
-        let size = 17 * Prefs.letters; add(Figure(words: .init(s: words, at: CGPoint(x: first.minX + 10, y: first.minY - size * 0.75), size: size, anchor: 0, bold: true, angle: 0)).named(Self.asked), to: s)
+        let b = r.insetBy(dx: -3, dy: -2), k = min(9, b.height / 2, b.width / 2)
+        add(Figure(path: CGPath(roundedRect: b, cornerWidth: k, cornerHeight: k, transform: nil), stroke: hue, width: 2.5).named(Self.asked), to: s)
     }
     /// The step has been taken: what pointed at it is no longer of use. Papers stay.
     func lift() { for s in sheets where s.kind == .over { s.figures.forEach { $0.l.forEach { $0.removeFromSuperlayer() } }; s.figures = []; s.moved = []; if current === s { current = nil } }; tidy() }

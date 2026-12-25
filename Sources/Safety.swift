@@ -175,10 +175,17 @@ enum Safety {
         // Space presses whatever button has the focus.
         if c.key == "space", ["button", "menuitem", "link"].contains(s.role) { return label(s.about, role: s.role, app: s.app) }
         if c.flags.contains(.maskCommand) {
-            if c.key == "delete" || c.key == "backspace" { return .may(.erase, "用快捷键删除") }
+            if c.key == "delete" || c.key == "backspace" { return .may(.erase, "删除") }
             if c.key == "q" { return .confirm("退出\(s.app)") }
         }
         return .ok
+    }
+    /// One short question: what is done, to how many, and the first of them by name.
+    static func question(_ s: String, _ names: [String], _ count: Int) -> String {
+        // Which key or button does it is of no interest, as long as it does just that.
+        let s = ["点击「删除」", "点击「Delete」"].contains(s) ? "删除" : ["点击「发送」", "点击「Send」"].contains(s) ? "发送" : s
+        if count > 1 { let l = names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }; return s + "选中的 \(count) 个" + (l.isEmpty ? "" : "：" + l.prefix(2).joined(separator: "、") + (count > 2 ? " 等" : "")) }
+        return names.first.map { s + "：" + $0 } ?? (s == "删除" ? "删除选中的内容" : s)
     }
     static func needsScene(_ c: Input.Chord) -> Bool { ["return", "enter", "space"].contains(c.key) }
 

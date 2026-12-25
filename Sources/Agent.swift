@@ -1511,17 +1511,18 @@ import Vision
     private var pressing: Elem?
     /// What a yes would touch: the rows that are chosen, the row the button stands in, or the words about to go out. Read afresh, as things
     /// may have been chosen a moment ago. The names go into the question, so that it can be answered without seeing the window.
-    private func stakes(_ k: Safety.Kind?) async -> (at: [(CGRect, AXUIElement)], names: [String]) {
+    /// `at`: what to point at on the screen. Nothing, where the app shows by itself which ones they are, or the question says it all.
+    func stakes(_ k: Safety.Kind?) async -> (at: (CGRect, AXUIElement)?, names: [String], count: Int) {
         let pid = target, win = targetWindow, el = pressing
-        guard pid != 0, k != .settings, k != .run else { return ([], []) }
-        return await Task.detached(priority: .userInitiated) { () -> ([(CGRect, AXUIElement)], [String]) in
+        guard pid != 0, k != .settings, k != .run else { return (nil, [], 0) }
+        return await Task.detached(priority: .userInitiated) { () -> ((CGRect, AXUIElement)?, [String], Int) in
             func small(_ r: CGRect) -> Bool { r.width > 6 && r.height > 6 && r.height < 220 }
             if k == .send || k == .post {
-                guard let f = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute), ["AXTextField", "AXTextArea", "AXComboBox"].contains(AX.str(f, kAXRoleAttribute)) else { return (el.map { [($0.frame, $0.ref)] } ?? [], []) }
-                let r = AX.rect(f), v = AX.str(f, kAXValueAttribute)
+                guard let f = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute), ["AXTextField", "AXTextArea", "AXComboBox"].contains(AX.str(f, kAXRoleAttribute)) else { return (el.map { ($0.frame, $0.ref) }, [], 0) }
+                let v = AX.str(f, kAXValueAttribute)
                 // An empty field is not what goes out.
-                if v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return (el.map { [($0.frame, $0.ref)] } ?? [], []) }
-                return (small(r) ? [(r, f)] : [], AX.str(f, kAXSubroleAttribute) == "AXSecureTextField" ? [] : [v])
+                if v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return (el.map { ($0.frame, $0.ref) }, [], 0) }
+                return (nil, AX.str(f, kAXSubroleAttribute) == "AXSecureTextField" ? [] : [v], 1)
             }
             /// The nearest thing around a control that also holds some words: its row, its card.
             func home(_ e: AXUIElement, _ r: CGRect) -> (CGRect, AXUIElement, String)? {
@@ -1536,13 +1537,22 @@ import Vision
                 }
                 return nil
             }
+            func named(_ l: [AXUIElement]) -> [String] { l.prefix(30).map { AX.words($0).first ?? AX.str($0, kAXTitleAttribute) } }
             let all = AX.snapshot(pid: pid, preferred: win, limit: 700, budgetMs: 300).elems
-            var out: [(CGRect, AXUIElement)] = [], names: [String] = []
-            for x in all where x.picked && ["row", "item", "checkbox"].contains(x.role) && small(x.frame) {
-                if x.role == "checkbox" { guard let h = home(x.ref, x.frame) else { continue }; out.append((h.0, h.1)); names.append(x.name.isEmpty ? h.2 : x.name) } else { out.append((x.frame, x.ref)); names.append(AX.words(x.ref).first ?? x.name) }
+            let ticked = el == nil ? [] : all.filter { $0.picked && $0.role == "checkbox" && small($0.frame) }.compactMap { x in home(x.ref, x.frame).map { x.name.isEmpty ? $0.2 : x.name } }
+            if !ticked.isEmpty { return (nil, ticked, ticked.count) }
+            // What goes is what is chosen in one list: the one with the focus. A sidebar has something chosen as well, at all times.
+            // The list knows them all, also those that are scrolled out of view.
+            if let l = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute).flatMap({ AX.list(around: $0) }) { let c = AX.chosen(l); if !c.isEmpty { return (nil, named(c), c.count) } }
+            var lists: [(AXUIElement, Double)] = []
+            for x in all where x.picked && ["row", "item"].contains(x.role) {
+                guard let l = AX.list(around: x.ref), !lists.contains(where: { CFEqual($0.0, l) }) else { continue }
+                let up = AX.elem(l, kAXParentAttribute).map(AX.rect) ?? .zero, r = AX.rect(l), b = up.width > 0 ? r.intersection(up) : r; lists.append((l, b.isNull ? 0 : b.width * b.height))
             }
-            if out.isEmpty, let el { if let h = home(el.ref, el.frame) { return ([(h.0, h.1)], [h.2]) }; return (small(el.frame) ? [(el.frame, el.ref)] : [], []) }
-            return (out, names)
+            if let l = lists.max(by: { $0.1 < $1.1 })?.0 { let c = AX.chosen(l); if !c.isEmpty { return (nil, named(c), c.count) } }
+            if lists.isEmpty { let p = all.filter { $0.picked && ["row", "item"].contains($0.role) && small($0.frame) }; if !p.isEmpty { return (nil, named(p.map(\.ref)), p.count) } }
+            if let el { if let h = home(el.ref, el.frame) { return ((h.0, h.1), [h.2], 1) }; return (small(el.frame) ? (el.frame, el.ref) : nil, [], 0) }
+            return (nil, [], 0)
         }.value
     }
     /// The words of the page in front, for a few seconds; and how many marks lie out of view.
@@ -1588,7 +1598,7 @@ import Vision
     private var erased: [String] = [], aftermath = ""
     /// Once it is done the list looks different, and a glance at it alone reads as if nothing had been done yet.
     private func settle(_ k: Safety.Kind, _ names: [String]) {
-        let l = names.map { $0.oneLine.clipped(40) }.filter { !$0.isEmpty }
+        let l = names.prefix(30).map { $0.oneLine.clipped(40) }.filter { !$0.isEmpty }
         if k == .erase { erased += l.isEmpty ? ["选中的那些"] : l; aftermath = "已经删掉了：\(l.isEmpty ? "刚才选中的" : l.joined(separator: "、"))。这就是用户要删的，不要再删别的；画面里剩下的、名字相近的，都不是他要删的。还差哪一样是他原话里点了名的，才接着删" }
         else if k == .send, let t = l.first { aftermath = "已经发出去了：\(t)。不要重发" }
     }
@@ -1600,19 +1610,19 @@ import Vision
             if !live(e) { return .fail("已停止") }
             if urgent { return .fail("用户刚改了主意，先看他说了什么") }
             // Shown before it is done: which ones, and where.
-            let what = await stakes(k), names = what.names.map { $0.oneLine.clipped(k == .send || k == .post ? 80 : 24) }.filter { !$0.isEmpty && !s.contains($0) }
+            let what = await stakes(k), names = what.names.map { $0.oneLine.clipped(k == .send || k == .post ? 80 : 40) }.filter { !$0.isEmpty && !s.contains($0) }
             if !live(e) { return .fail("已停止") }
             // Once is enough. Until they say something new, a no stays a no.
-            let full = names.isEmpty ? s : s + "：" + names.prefix(4).joined(separator: "、") + (names.count > 4 ? " 等 \(names.count) 个" : "")
-            if refused.contains(full) { return .fail("这一件用户刚才已经说了不同意，没有再问他。写 done，说清楚没有做") }
-            if let first = what.at.first, let shot = seenShot {
+            let same = s + "\(what.count)" + names.joined(separator: "\n"), full = Safety.question(s, names, what.count)
+            if refused.contains(same) { return .fail("这一件用户刚才已经说了不同意，没有再问他。写 done，说清楚没有做") }
+            if let first = what.at, let shot = seenShot {
                 var t = tieNow(); t?.item = first.1; t?.at = first.0
                 ui.ink.page = shot.look.map { ($0, shot.crop) }; ui.ink.taken = shot.at
-                ui.ink.stake(what.at.map(\.0), k == .erase ? "要删的 \(what.at.count) 个" : (k == .send || k == .post) && !what.names.isEmpty ? "要发的" : "", tie: t)
+                ui.ink.stake(first.0, tie: t)
             }
             defer { ui.ink.wipe(Ink.asked) }
             let s = full
-            set("等你确认：\(s)", .confirming)
+            set("等你确认，点按钮或直接说", .confirming)
             let yes = await ui.confirm(s, always: always)
             Trace.shared.log("confirm", ["what": s, "yes": yes.map { "\($0)" } ?? "没人回答"])
             if !live(e) { return .fail("已停止") }
@@ -1622,7 +1632,7 @@ import Vision
                 if job?.waiting.contains(s) == false { job?.waiting.append(s); job?.save() }
                 return .fail("用户现在不在，这一步已记下，等他回来再确认。先做其他部分，不要重复尝试这一步")
             }
-            if yes == false { refused.insert(s) }
+            if yes == false { refused.insert(same) }
             if yes == true, let k { settle(k, what.names) }
             return yes == true ? nil : .fail("用户没有同意：\(s)。不要再试同一件事")
         }

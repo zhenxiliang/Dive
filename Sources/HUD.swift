@@ -24,6 +24,8 @@ import SwiftUI
     var send: (String) -> Void = { _ in }
     var stop: () -> Void = {}
     var settings: () -> Void = {}
+    /// Shows how the download for listening is getting on.
+    var hearing: () -> Void = {}
     var answer: (Bool) -> Void = { _ in }
     var resize: () -> Void = {}
     var focus: () -> Void = {}
@@ -69,6 +71,29 @@ struct IconButton: View {
     }
 }
 
+/// What is still being fetched for listening. Gone as soon as it is there.
+struct Fetching: View {
+    @ObservedObject private var ears = EarStore.shared
+    @ObservedObject private var ear = Dictation.shared
+    let brief: Bool, open: () -> Void
+    var body: some View {
+        if let (n, p) = ear.progress.map({ ("中文听写", $0) }) ?? ears.progress.map({ ("千问", $0) }) {
+            Button(action: open) {
+                HStack(spacing: 7) {
+                    ZStack {
+                        Circle().stroke(.white.opacity(0.2), lineWidth: 3)
+                        Circle().trim(from: 0, to: max(0.03, p)).stroke(accent, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 18, height: 18)
+                    if !brief { Text("\(n) \(Int(p * 100))%").font(.system(size: 13, weight: .semibold)).monospacedDigit().fixedSize() }
+                }
+                .frame(minWidth: 26, minHeight: 26).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("正在下载\(n)语音识别，下完自己用上").accessibilityLabel("正在下载\(n)语音识别，\(Int(p * 100))%")
+        } else if !ears.note.isEmpty, !Prefs.earDeclined { IconButton(name: "arrow.down.circle.dotted", help: ears.note, color: .orange, action: open) }
+    }
+}
+
 struct Pill: ButtonStyle {
     let fill: Color, text: Color
     func makeBody(configuration c: Configuration) -> some View {
@@ -97,6 +122,7 @@ struct HUDView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if m.offer != nil, m.heard.isEmpty, m.task.isEmpty, !m.typing { Button("做这个") { m.insist() }.buttonStyle(Pill(fill: accent, text: .black)) }
+                Fetching(brief: m.phase != .idle || m.offer != nil || m.typing) { m.hearing() }
                 if m.inked { IconButton(name: "eraser.fill", help: "擦掉屏幕上画的", color: accent) { m.wipe() } }
                 IconButton(name: m.typing ? "xmark" : "keyboard", help: m.typing ? "收起输入框" : "打字") { m.typing.toggle(); m.focus(); m.resize() }
                 if m.phase != .idle { IconButton(name: "stop.fill", help: "停止（连按两次 Esc）", color: .red) { m.stop() } }
@@ -104,12 +130,14 @@ struct HUDView: View {
             }
             if m.typing && m.phase != .idle { Text(m.status).font(.system(size: 11)).foregroundStyle(.white.opacity(0.62)).lineLimit(1) }
             if let c = m.confirm {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(c).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-                        Text("点按钮，或说“确认”“取消”").font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+                // What is done in one line, and to what in another.
+                let cut = c.firstIndex(of: "：").flatMap { c.distance(from: c.startIndex, to: $0) < 30 ? $0 : nil }
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(cut.map { String(c[..<$0]) } ?? c).font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                        if let cut { Text(c[c.index(after: cut)...]).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7)).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     Button("取消") { m.answer(false) }.buttonStyle(Pill(fill: .white.opacity(0.16), text: .white))
                     Button(m.always == nil ? "确认" : "发送") { m.answer(true) }.buttonStyle(Pill(fill: .orange, text: .black))
                 }

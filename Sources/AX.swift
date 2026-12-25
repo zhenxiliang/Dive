@@ -50,6 +50,17 @@ enum AX {
         guard let v = attr(e, k), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
         return (v as! AXUIElement)
     }
+    /// The list something stands in, or the thing itself when it is one.
+    static func list(around e: AXUIElement) -> AXUIElement? {
+        var at = e
+        for _ in 0..<8 {
+            if ["AXOutline", "AXTable", "AXList", "AXGrid", "AXCollection", "AXBrowser"].contains(str(at, kAXRoleAttribute)) || !elems(at, kAXSelectedRowsAttribute).isEmpty { return at }
+            guard let up = elem(at, kAXParentAttribute), !["AXWindow", "AXWebArea", "AXApplication"].contains(str(up, kAXRoleAttribute)) else { return nil }
+            at = up
+        }
+        return nil
+    }
+    static func chosen(_ l: AXUIElement) -> [AXUIElement] { for k in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] { let c = elems(l, k); if !c.isEmpty { return c } }; return [] }
     static func elems(_ e: AXUIElement, _ k: String) -> [AXUIElement] { (attr(e, k) as? [AXUIElement]) ?? [] }
     static func settable(_ e: AXUIElement, _ k: String) -> Bool {
         var b: DarwinBoolean = false

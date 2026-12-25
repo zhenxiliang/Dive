@@ -71,6 +71,8 @@ import SwiftUI
         m.send = { [weak self] in self?.type($0) }
         m.stop = { [weak self] in self?.ear.stopped(); self?.agent.stop() }
         m.settings = { [weak self] in self?.openSettings() }
+        m.hearing = { [weak self] in self?.showSettings(.voice) }
+        EarStore.shared.finished = { [weak self] in guard let self, !self.agent.busy else { return }; self.hud.model.status = self.hud.model.mic ? "千问装好了，接着说就行" : "千问装好了，听得更准" }
         voice.on = { [weak self] in self?.heard($0) }
         aim.voice = { [weak self] in self?.voice.speaker(since: $0) ?? .off }
         Task.detached(priority: .utility) { Voiceprint.shared.load() }
@@ -85,8 +87,13 @@ import SwiftUI
         Task.detached { _ = Apps.installed() }
         // Words added by hand used to stand among the built-in ones.
         let added = Prefs.words.filter { !Hearing.common.contains($0) }; if !added.isEmpty { Hotwords.add(added); Prefs.words.removeAll { added.contains($0) } }
+        let new = Welcome.due && !Self.atLogin
         EarStore.shared.provide(); Updates.shared.start()
-        if !Brain.shared.ready || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() { m.status = "先在设置里完成授权和密钥"; openSettings() }
+        Task { _ = await Dictation.shared.here(Dictation.transcriber()); if new, Dictation.shared.missing { _ = await Dictation.shared.provide() } }
+        let lacking = !Brain.shared.ready || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess()
+        // One thing after the other: first what is being fetched, then what is left to set up.
+        if new { Prefs.earTold = true; openWelcome { [weak self] in if lacking { self?.openSettings() } } }
+        if lacking { m.status = "先在设置里完成授权和密钥"; if !new { openSettings() } }
         else { Task { try? await Brain.shared.warm() }; arrive(asked: !Self.atLogin) }
         #if DEV
         if CommandLine.arguments.contains("--dev") { control = Control(self); control?.start() }
@@ -108,7 +115,7 @@ import SwiftUI
     private func arrive(asked: Bool) {
         hud.show()
         if asked, Prefs.listenOnOpen, !hud.model.mic, AVCaptureDevice.authorizationStatus(for: .audio) != .denied { toggleMic() }
-        guard settings?.isVisible != true, NSApp.isActive || NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(), let b = Apps.behind() else { return }
+        guard settings?.isVisible != true, welcome?.isVisible != true, NSApp.isActive || NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(), let b = Apps.behind() else { return }
         NSApp.yieldActivation(to: b); b.activate()
     }
     // Both may be asked for while a second copy is still wondering whether to take over, before there is a bar.
@@ -176,6 +183,15 @@ import SwiftUI
     }
     @objc func stopAll() { ear.stopped(); agent.stop(); if hud.model.mic || voice.running { voice.stop(); hud.model.mic = false; hud.model.level = 0; hud.model.heard = "" } }
     @objc func openTyping() { hud.openTyping() }
+    private var welcome: NSWindow?, welcomed: NSObjectProtocol?
+    private func openWelcome(_ then: @escaping () -> Void) {
+        let w = Welcome.window(Welcome(close: { [weak self] in self?.welcome?.close() })); welcome = w
+        welcomed = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let o = self?.welcomed { NotificationCenter.default.removeObserver(o) }; self?.welcomed = nil; self?.welcome = nil; then() }
+        }
+        NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
+    }
+    func showSettings(_ page: SettingsView.Page) { openSettings(); DispatchQueue.main.async { SettingsView.turn.send(page) } }
     @objc func openSettings() {
         if settings == nil {
             let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -233,6 +249,8 @@ import SwiftUI
             if Talk.isNoise(Talk.clean(u.text)), !agent.busy { m.heard = "" }
             ear.final(u)
         case .failed(let s): ear.lost(); m.mic = false; m.level = 0; m.status = s; Trace.shared.log("voice_error", ["e": s])
+        // Nothing can be heard yet. The bar says so, rather than that it is listening.
+        case .fetching(let on): m.status = on ? "听写装好就能说" : "装好了，说吧"
         }
     }
 
@@ -624,11 +642,33 @@ import SwiftUI
                 return ["error": "没找到"]
             }.value
         case "draw_bar" where Prefs.headless:
-            let m = HUDModel(); m.task = o["task"] as? String ?? ""; m.status = o["status"] as? String ?? ""; m.heard = o["heard"] as? String ?? ""; m.phase = .acting; m.mic = true; m.confirm = o["confirm"] as? String; m.always = o["always"] as? String; m.offer = o["offer"] as? String; m.inked = o["inked"] as? Bool ?? false
+            let m = HUDModel(); m.task = o["task"] as? String ?? ""; m.status = o["status"] as? String ?? ""; m.heard = o["heard"] as? String ?? ""; m.phase = o["idle"] as? Bool == true ? .idle : .acting; m.mic = true; m.confirm = o["confirm"] as? String; m.always = o["always"] as? String; m.offer = o["offer"] as? String; m.inked = o["inked"] as? Bool ?? false
             let v = NSHostingView(rootView: HUDView(m: m).frame(width: 472).padding(12).background(Color(white: 0.75))); v.frame = NSRect(origin: .zero, size: v.fittingSize)
             v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(250))
             guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return ["error": "rep"] }
             v.cacheDisplay(in: v.bounds, to: r); try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: o["save"] as? String ?? "/tmp/bar.png")); return ["ok": true]
+        case "stakes" where Prefs.headless:
+            // What a yes to deleting would touch right now. Only looks.
+            let w = await agent.stakes(.erase); return ["count": w.count, "names": w.names, "points": w.at != nil, "asks": Safety.question("删除", w.names.map { $0.oneLine.clipped(40) }, w.count)]
+        case "dictation" where Prefs.headless:
+            // As if this Mac had no Chinese dictation: it comes in so many seconds, or not at all.
+            Dictation.pretend = o["seconds"] as? Double; _ = await Dictation.shared.here(Dictation.transcriber())
+            return ["missing": Dictation.shared.missing, "progress": Dictation.shared.progress ?? -1, "status": hud.model.status, "mic": hud.model.mic]
+        case "welcome" where Prefs.headless:
+            // The real window, out of the way behind everything; `press`: where to click, one after the other, with a picture of each step.
+            if let h = o["held"] as? String { EarStore.shared.pretend(h == "metered" ? .metered : h == "offline" ? .offline : nil) }
+            var closed = false; let w = Welcome.window(Welcome(close: { closed = true })), v = w.contentView!; EarStore.shared.refresh()
+            let s = NSScreen.screens.last?.frame ?? .zero; w.setFrameOrigin(NSPoint(x: s.minX + 8, y: s.minY + 8)); w.orderBack(nil); defer { w.close() }
+            var out: [[String: Any]] = []; let spots = o["press"] as? [[Double]] ?? []
+            for i in 0...spots.count {
+                try? await Task.sleep(for: .milliseconds(o["wait"] as? Int ?? 500)); v.layoutSubtreeIfNeeded()
+                if let d = o["save"] as? String, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r); try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(d)\(i).png")) }
+                out.append(["closed": closed, "progress": EarStore.shared.progress ?? -1, "declined": Prefs.earDeclined, "source": EarStore.shared.source, "note": EarStore.shared.note, "held": EarStore.shared.held.map { "\($0)" } ?? "", "fits": Double(v.fittingSize.height)])
+                guard i < spots.count else { break }
+                // The way a person's click arrives, without the pointer going there.
+                await Input.raw(CGPoint(x: w.frame.minX + spots[i][0], y: (NSScreen.screens.first?.frame.height ?? 0) - w.frame.maxY + spots[i][1]), pid: getpid(), window: CGWindowID(w.windowNumber))
+            }
+            return ["steps": out]
         case "draw_settings" where Prefs.headless:
             EarStore.shared.refresh()
             // Drawn off screen; nothing appears.
