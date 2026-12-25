@@ -8,7 +8,7 @@
 
 用说话或打字操作 Mac 的桌面助手。它看着屏幕上的窗口，自己决定下一步，自己动手，看到结果再继续，直到做完。
 
-![版本](https://img.shields.io/badge/版本-0.24-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
+![版本](https://img.shields.io/badge/版本-0.25-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
 
 </div>
 
@@ -62,8 +62,9 @@
 
 - 圈出控件、画箭头、给文字划线或涂荧光色，窗口移动、页面滚动时跟着走；网页里还没滚到的文字也能一次划好
 - 译文和注释贴在对应的词旁边
-- 画示意图、插画、表格和图表；画好的可以接着改、单独擦掉一样，或全部清掉
-- 图表由本机按数字的比例画；数字要在看过的页面或你说的话里出现过，查不到出处的会标明“没有核实”
+- 画示意图、插画、表格、图表和流程图；画好的可以接着改、单独擦掉一样，或全部清掉
+- 流程图由本机排版：加一步、删一步或改颜色，其他步骤自动让位；能画判断分支和回头路
+- 图表由本机按数字的比例画，名字太长会折行或把柱子横过来；数字要在看过的页面或你说的话里出现过，查不到出处的会标明“没有核实”
 - 可以一步步教你操作：圈出一步，等你自己点完再教下一步，点错了会告诉你；等待时不请求模型
 - Dive 显示的字可以放大，在设置里选，或直接说
 
@@ -100,7 +101,9 @@
 | 文件 | 适合 |
 |---|---|
 | `Dive-版本.dmg`（约 20 MB） | 大多数人，语音识别模型在第一次打开时自动下载 |
-| `Dive-offline-版本.dmg`（约 1 GB） | 网络不好或没有网的 Mac，模型已经带在里面 |
+| [`Dive-offline-0.23.dmg`](https://github.com/zhenxiliang/Dive/releases/download/v0.23/Dive-offline-0.23.dmg)（约 1 GB） | 网络不好或没有网的 Mac，模型已经带在里面 |
+
+识别模型不会每一版都变，所以离线安装包不随每个版本重做。装好并打开一次后，模型就留在这台 Mac 上，再更新或盖上新的小安装包即可，不用重新下载。
 
 `Dive-update.zip` 供应用内更新使用，不用手动下载。
 
@@ -172,7 +175,8 @@ build/DiveCheck --headless --selftest
 |---|---|
 | `./build.sh` | 编译测试版到 `build/stage` |
 | `./build.sh release` | 编译正式版到 `build/release` |
-| `./package.sh` | 编译、自检，并生成 `dist/` 里的小安装包、离线安装包和更新包；需要先在 Dive 里下载好识别模型 |
+| `./package.sh` | 编译、自检，并生成 `dist/` 里的安装包和更新包 |
+| `./package.sh offline` | 同上，再做一个带识别模型的离线安装包；需要先在 Dive 里下载好识别模型 |
 | `./package.sh install` | 同上，并替换“应用程序”中的 Dive |
 
 ## 项目结构
@@ -186,10 +190,10 @@ build/DiveCheck --headless --selftest
 | `Sources/Ear.swift`、`Aim.swift` | 判断一句话是不是指令 |
 | `Sources/Voiceprint.swift`、`Enroller.swift` | 声纹录入与识别 |
 | `Sources/Capture.swift`、`AX.swift`、`Tabs.swift`、`Board.swift` | 画面捕捉、控件读取、已开的标签页、网格识别 |
-| `Sources/Input.swift`、`Chase.swift`、`Effects.swift` | 后台输入、目标跟踪、动作结果判断 |
+| `Sources/Input.swift`、`Moment.swift`、`Chase.swift`、`Effects.swift` | 后台输入、时间和日期框、目标跟踪、动作结果判断 |
 | `Sources/Nerve.swift`、`Reflex.swift`、`Scratch.swift` | 本机反射和隔离运行的代码 |
 | `Sources/Safety.swift`、`Wall.swift`、`Veil.swift` | 动作确认、发送关卡、敏感内容保护 |
-| `Sources/Ink.swift`、`Svg.swift`、`Script.swift` | 屏幕上的画和标注、图表和表格、网页文字定位 |
+| `Sources/Ink.swift`、`Svg.swift`、`Script.swift` | 屏幕上的画和标注、图表、表格和流程图、网页文字定位 |
 | `Sources/Update.swift` | 应用内更新 |
 | `Sources/Ledger.swift`、`Usage.swift` | 按任务记录用量，用量统计页 |
 | `Sources/HUD.swift`、`Bubble.swift`、`Settings.swift`、`Welcome.swift` | 浮条、气泡、设置和第一次打开的说明 |

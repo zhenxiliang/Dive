@@ -90,6 +90,7 @@ struct Svg {
         }
         if name == "table" { return close ? .nothing : table(tag, a) }
         if name == "chart" { return close ? .nothing : chart(tag, a) }
+        if name == "flow" { return close ? .nothing : flow(tag, a) }
         if close || ["title", "desc", "style", "animate", "animatetransform", "tspan"].contains(name) { return .nothing }
         let (s, t) = style(a)
         func n(_ k: String, _ d: CGFloat = 0) -> CGFloat { Self.length(a[k], k.hasPrefix("y") || k == "cy" || k == "height" ? view.height : view.width) ?? d }
@@ -161,7 +162,7 @@ struct Svg {
         // Written the way a web page has it.
         if t.range(of: "<tr", options: .caseInsensitive) != nil { t = t.replacingOccurrences(of: "\n", with: " "); for (k, v) in [("</t[dh]>\\s*</tr>", "\n"), ("</tr>", "\n"), ("</t[dh]>", "|")] { t = t.replacingOccurrences(of: k, with: v, options: [.regularExpression, .caseInsensitive]) } }
         t = t.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
-        var rows = t.split(whereSeparator: \.isNewline).map { l -> [String] in var s = l.trimmingCharacters(in: .whitespaces); if s.hasPrefix("|"), s.hasSuffix("|"), s.count > 1 { s = String(s.dropFirst().dropLast()) }; return s.isEmpty ? [] : s.replacingOccurrences(of: "｜", with: "|").components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) } }
+        var rows = t.split(whereSeparator: \.isNewline).map { l -> [String] in var s = l.trimmingCharacters(in: .whitespaces); if s.hasPrefix("|"), s.hasSuffix("|"), s.count > 1 { s = String(s.dropFirst().dropLast()) }; return s.isEmpty ? [] : (s.contains("|") ? s : s.replacingOccurrences(of: "｜", with: "|")).components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) } }
         rows = rows.filter { r in !r.isEmpty && !(r.count > 1 && r.allSatisfy { !$0.isEmpty && $0.allSatisfy { "-: ".contains($0) } }) }
         return rows
     }
@@ -171,6 +172,23 @@ struct Svg {
         return CGRect(x: x, y: y, width: max(1, v("width", view.maxX - view.width * 0.05 - x, view.width)), height: max(1, v("height", view.maxY - view.height * 0.08 - y, view.height)))
     }
     private static func safe(_ s: String) -> String { s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;") }
+    /// How wide a word is, in letters of full width.
+    static func ems(_ s: String) -> CGFloat { s.unicodeScalars.reduce(0) { $0 + ($1.value > 0x2E80 ? 1 : 0.56) } }
+    /// Broken into lines no wider than that: between words where there is a gap, inside them where there is none.
+    static func fold(_ s: String, _ wide: CGFloat, most: Int = .max) -> [String] {
+        var out: [String] = [], line = "", gap: String.Index?
+        for c in s {
+            if ems(line + String(c)) > max(wide, 1), !line.isEmpty {
+                if let g = gap, ems(String(line[..<g])) > wide * 0.5 { let rest = String(line[g...]).trimmingCharacters(in: .whitespaces); out.append(String(line[..<g]).trimmingCharacters(in: .whitespaces)); line = rest } else { out.append(line); line = "" }
+                gap = nil
+            }
+            if line.isEmpty, c == " " { continue }
+            line.append(c); if " ，、｜|/-：:·".contains(c) { gap = line.endIndex }
+        }
+        if !line.isEmpty { out.append(line) }
+        if out.count > most { out = Array(out.prefix(most)); out[most - 1] = String(out[most - 1].dropLast()) + "…" }
+        return out.isEmpty ? [""] : out
+    }
     /// Numbers drawn to scale: bars, a line, or a round. The scale is worked out here, so that the marks and the numbers agree.
     private mutating func chart(_ tag: String, _ a: [String: String]) -> Taken {
         guard var rows = Self.rows(tag), !rows.isEmpty else { return .bad("chart 里每行写 名称|数值") }
@@ -178,6 +196,9 @@ struct Svg {
         // A first row without numbers names the series.
         var series: [String] = []; if rows[0].count > 1, rows[0].dropFirst().allSatisfy({ value($0) == nil }) { series = Array(rows.removeFirst().dropFirst()) }
         rows = rows.filter { $0.count > 1 && $0.dropFirst().contains { value($0) != nil } }
+        // A bar within a name is part of the name.
+        let usual = Dictionary(grouping: rows, by: \.count).max { ($0.value.count, $1.key) < ($1.value.count, $0.key) }?.key ?? 2
+        if usual > 1 { rows = rows.map { r in r.count > usual && value(r[1]) == nil ? [r.prefix(r.count - usual + 1).joined(separator: " ")] + r.suffix(usual - 1) : r } }
         // One row of many numbers is the same thing lying on its side.
         if rows.count == 1, rows[0].count > 2 { let r = rows[0].dropFirst().map { $0 }; rows = r.enumerated().map { [$0 < series.count ? series[$0] : "\($0 + 1)", $1] }; series = [] }
         guard !rows.isEmpty, rows.count <= 60 else { return .bad("chart 里每行写 名称|数值，一行一项") }
@@ -205,12 +226,33 @@ struct Svg {
         let hi = max(step, ceil(high / step - 1e-9) * step), lo = floor(low / step + 1e-9) * step
         func short(_ x: CGFloat) -> String { let r = (x * 1000).rounded() / 1000; return r == r.rounded() ? "\(Int(r))" : "\(Double(r))" }
         if series.count > 1 { var x = q.maxX - size; for (i, s) in series.enumerated().reversed() { x -= size * CGFloat(s.count) + size * 0.4; say(s, x + size * 0.2, top + size * 0.8, "start"); x -= size; draw("<rect x=\"\(x)\" y=\"\(top)\" width=\"\(size * 0.8)\" height=\"\(size * 0.8)\" rx=\"\(size * 0.2)\" fill=\"\(hue(i))\"/>"); x -= size * 0.6 }; top += size * 1.5 }
-        let ticks = Int(((hi - lo) / step).rounded()), left = q.minX + size * (1.4 + 0.6 * CGFloat((0...ticks).map { short(lo + CGFloat($0) * step).count }.max() ?? 1)), right = q.maxX - size, bottom = q.maxY - size * 2.1; top += size
+        let ticks = Int(((hi - lo) / step).rounded())
+        // Names too long to stand under their bars, even on three lines: the bars lie down, with the names beside them.
+        let room3 = (q.width - size * 4.5) / CGFloat(rows.count) * 0.94 / (size * 0.9)
+        if !kind.hasPrefix("line"), rows.contains(where: { Self.fold($0[0], room3).count > 3 }) {
+            let m = CGFloat(rows.count), end = q.maxY - size * 1.9, tall = (end - top) / m, small = min(size * 0.95, tall * 0.4)
+            let side = min(q.width * 0.42, (rows.map { Self.ems($0[0]) }.max() ?? 1) * small * 1.06 + size), tip = size * (0.8 + 0.6 * CGFloat(rows.flatMap { $0.dropFirst() }.map(\.count).max() ?? 1))
+            let x0 = q.minX + size * 0.6 + side, x1 = q.maxX - tip; guard x1 > x0, tall > 4 else { return .bad("chart 的 width 和 height 太小") }
+            func at(_ x: CGFloat) -> CGFloat { x0 + (x - lo) / (hi - lo) * (x1 - x0) }
+            for i in 0...ticks { let v = lo + CGFloat(i) * step, x = at(v); draw("<line x1=\"\(x)\" y1=\"\(top)\" x2=\"\(x)\" y2=\"\(end)\" stroke=\"\(abs(v) < step * 0.01 ? "#5b6677" : "#dbe1ea")\" stroke-width=\"3\"/>"); say(short(v), x, end + size * 1.1, "middle", "#5b6677", big: 0.85) }
+            for (i, row) in rows.enumerated() {
+                let mid = top + tall * (CGFloat(i) + 0.5), l = Self.fold(row[0], (side - size * 0.5) / small, most: 2)
+                for (k, t) in l.enumerated() { say(t, x0 - size * 0.5, mid + small * (0.36 + 1.12 * (CGFloat(k) - CGFloat(l.count - 1) / 2)), "end", big: small / size) }
+                let w = tall * 0.66 / CGFloat(n)
+                for (k, y) in v[i].enumerated() { let a = at(0), b = at(y), t = mid - tall * 0.33 + w * CGFloat(k); draw("<rect x=\"\(min(a, b))\" y=\"\(t)\" width=\"\(max(1, abs(b - a)))\" height=\"\(w * 0.92)\" rx=\"\(min(size * 0.2, abs(b - a) / 2))\" fill=\"\(n == 1 && !hues.isEmpty ? hue(i) : hue(k))\"/>"); if w > size * 0.5 { say(row[k + 1], max(a, b) + size * 0.3, t + w * 0.46 + size * 0.34, "start", bold: true, big: min(1, w / size)) } }
+            }
+            return .figures(out)
+        }
+        let left = q.minX + size * (1.4 + 0.6 * CGFloat((0...ticks).map { short(lo + CGFloat($0) * step).count }.max() ?? 1)), right = q.maxX - size, slot = (right - left) / CGFloat(rows.count)
+        let under = rows.map { Self.fold($0[0], slot * 0.94 / (size * 0.9), most: 3) }, deep = rows.count > 16 ? 1 : under.map(\.count).max() ?? 1, bottom = q.maxY - size * (2.1 + CGFloat(deep - 1) * 1.05); top += size
         guard ticks <= 40, right > left, bottom > top else { return .bad("chart 的 width 和 height 太小") }
         func level(_ x: CGFloat) -> CGFloat { bottom - (x - lo) / (hi - lo) * (bottom - top) }
         for i in 0...ticks { let x = lo + CGFloat(i) * step, y = level(x); draw("<line x1=\"\(left)\" y1=\"\(y)\" x2=\"\(right)\" y2=\"\(y)\" stroke=\"\(abs(x) < step * 0.01 ? "#5b6677" : "#dbe1ea")\" stroke-width=\"3\"/>"); say(short(x), left - size * 0.5, y + size * 0.32, "end", "#5b6677", big: 0.85) }
-        let slot = (right - left) / CGFloat(rows.count), few = rows.count * n <= 24
-        for (i, row) in rows.enumerated() where rows.count <= 16 || i % (rows.count / 12 + 1) == 0 { say(row[0], left + slot * (CGFloat(i) + 0.5), bottom + size * 1.35) }
+        let few = rows.count * n <= 24
+        for (i, row) in rows.enumerated() where rows.count <= 16 || i % (rows.count / 12 + 1) == 0 {
+            let l = rows.count > 16 ? [row[0]] : under[i], big: CGFloat = deep > 1 ? 0.9 : 1
+            for (k, t) in l.enumerated() { say(t, left + slot * (CGFloat(i) + 0.5), bottom + size * (1.35 + CGFloat(k) * 1.05), big: big) }
+        }
         for k in 0..<n {
             if kind.hasPrefix("line") {
                 let p = v.enumerated().compactMap { i, r in k < r.count ? CGPoint(x: left + slot * (CGFloat(i) + 0.5), y: level(r[k])) : nil }
@@ -220,6 +262,111 @@ struct Svg {
                 let w = slot * 0.62 / CGFloat(n)
                 for (i, r) in v.enumerated() where k < r.count { let x = left + slot * (CGFloat(i) + 0.19) + w * CGFloat(k), y0 = level(0), y = level(r[k]); if abs(y - y0) > 0.5 { draw("<rect x=\"\(x)\" y=\"\(min(y, y0))\" width=\"\(w * 0.94)\" height=\"\(abs(y - y0))\" rx=\"\(min(size * 0.2, abs(y - y0) / 2))\" fill=\"\(n == 1 && !hues.isEmpty ? hue(i) : hue(k))\"/>") }; if few { say(rows[i][k + 1], x + w * 0.47, r[k] < 0 ? y + size : y - size * 0.35, bold: true) } }
             }
+        }
+        return .figures(out)
+    }
+    /// Steps and what follows what, laid out here. Whoever writes it names the steps; one more of them is one more name, and everything else
+    /// moves up by itself.
+    private mutating func flow(_ tag: String, _ a: [String: String]) -> Taken {
+        guard let raw = Self.rows(tag.replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "[-—=]+>|⇒|➜", with: "→", options: .regularExpression)) else { return .bad("flow 要有内容和 </flow>") }
+        var nodes: [String] = [], links: [(Int, Int, String)] = [], paint: [Int: String] = [:]
+        func node(_ s: String) -> Int { if let i = nodes.firstIndex(of: s) { return i }; nodes.append(s); return nodes.count - 1 }
+        for r in raw {
+            let l = r[0].components(separatedBy: "→").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            if l.count == 1, let e = l[0].range(of: "\\s*[=＝]\\s*(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)$", options: .regularExpression) { paint[node(String(l[0][..<e.lowerBound]))] = l[0][e].trimmingCharacters(in: CharacterSet(charactersIn: " =＝")); continue }
+            let n = l.map(node); for k in 1..<max(1, n.count) where k < n.count && n[k] != n[k - 1] && !links.contains(where: { $0.0 == n[k - 1] && $0.1 == n[k] }) { links.append((n[k - 1], n[k], k == n.count - 1 && r.count > 1 ? r[1] : "")) }
+        }
+        guard nodes.count > 1, nodes.count <= 40, !links.isEmpty else { return .bad("flow 里每行写 第一步 -> 第二步 -> 第三步，分支另起一行") }
+        let q = room(a), id = a["id"] ?? "流程", next = Dictionary(grouping: links, by: \.0).mapValues { $0.map(\.1) }
+        // The longest way through is the main one. Whatever leads back is left out of it.
+        var known: [Int: [Int]] = [:], open = Set<Int>()
+        func way(_ i: Int) -> [Int] { if let k = known[i] { return k }; open.insert(i); let l = (next[i] ?? []).filter { t in !open.contains(t) && !(next[i]!.count == 1 && next[t] == nil && links.contains { $0.0 == i && $0.1 == t && !$0.2.isEmpty }) }.map(way).max { $0.count < $1.count } ?? []; open.remove(i); let w = [i] + l; known[i] = w; return w }
+        // Ways back: those that lead to a step one has already come through.
+        var backs = Set<Int>(), seen = Set<Int>()
+        func walk(_ i: Int, _ via: Set<Int>) { guard seen.insert(i).inserted else { return }; for (k, l) in links.enumerated() where l.0 == i { if via.contains(l.1) || l.1 == i { backs.insert(k) } else { walk(l.1, via.union([l.1])) } } }
+        for i in nodes.indices { walk(i, [i]) }
+        let main = way(0), rest = nodes.indices.filter { !main.contains($0) }
+        var out: [Figure] = []
+        func draw(_ s: String, _ part: String? = nil) { if case .figure(var f) = take(s) { f.names.insert(id, at: 0); if let part { f.names.append(id + ":" + part) }; f.bare = !out.isEmpty; out.append(f) } }
+        draw("<rect x=\"\(q.minX)\" y=\"\(q.minY)\" width=\"\(q.width)\" height=\"\(q.height)\" rx=\"\(view.height * 0.024)\" fill=\"white\"/>")
+        var area = q.insetBy(dx: view.width * 0.018, dy: view.height * 0.024)
+        if let t = a["title"], !t.isEmpty { let z = min(view.height * 0.056, q.height * 0.09); draw("<text x=\"\(q.midX)\" y=\"\(area.minY + z)\" font-size=\"\(z)\" text-anchor=\"middle\" font-weight=\"bold\" fill=\"#1c2433\">\(Self.safe(t))</text>"); area = CGRect(x: area.minX, y: area.minY + z * 1.5, width: area.width, height: area.height - z * 1.5) }
+        // Where each step stands: row and column.
+        var spot: [Int: (Int, CGFloat)] = [:], rows = 1, cols: CGFloat = 1, straight = false
+        // Words on the arrows need room between the steps.
+        let share: CGFloat = links.contains { !$0.2.isEmpty } ? 0.68 : 0.76
+        func size(_ rows: Int, _ cols: CGFloat) -> CGFloat {
+            let w = area.width / cols * share, h = area.height / CGFloat(rows) * 0.62
+            return nodes.map { n in (1...3).map { k in let l = CGFloat(k); return min(h / (l * 1.2 + 0.8), w / (Self.ems(n) / l + (k > 1 ? 1.4 : 0.9))) }.max() ?? 1 }.min() ?? 1
+        }
+        // A question with more than one answer reads best from top to bottom, as long as there is room for it.
+        let forks = Set(nodes.indices.filter { i in (next[i]?.count ?? 0) > 1 && (nodes[i].hasSuffix("？") || nodes[i].hasSuffix("?") || links.filter { $0.0 == i && !$0.2.isEmpty }.count > 1) }), asks = !forks.isEmpty
+        if rest.count * 3 <= main.count, !asks || main.count > 7 {
+            // Mostly one after the other: back and forth in rows, side branches in a row of their own beneath the step they leave from.
+            func lay(_ c: Int) -> ([Int: (Int, CGFloat)], Int) {
+                var at: [Int: (Int, CGFloat)] = [:], row = 0, left = rest
+                for k in 0..<((main.count + c - 1) / c) {
+                    let part = Array(main[(k * c)..<min(main.count, (k + 1) * c)]); for (j, i) in part.enumerated() { at[i] = (row, CGFloat(k % 2 == 0 ? j : c - 1 - j)) }
+                    let last = (k + 1) * c >= main.count, turn = last ? -1 : k % 2 == 0 ? c - 1 : 0; var taken: Set<Int> = turn < 0 ? [] : [turn], more = true, used = false
+                    while more { more = false
+                        for i in left { guard let p = links.first(where: { $0.1 == i && (at[$0.0]?.0 == row || at[$0.0]?.0 == row + 1) }), let from = at[p.0], let col = (0..<c).filter({ !taken.contains($0) }).min(by: { abs(CGFloat($0) - from.1) < abs(CGFloat($1) - from.1) }) else { continue }; at[i] = (row + 1, CGFloat(col)); taken.insert(col); left.removeAll { $0 == i }; more = true; used = true }
+                    }
+                    row += used ? 2 : 1
+                }
+                for i in left { at[i] = (row, CGFloat(left.firstIndex(of: i)!).truncatingRemainder(dividingBy: CGFloat(c))) }
+                return (at, row + (left.isEmpty ? 0 : 1))
+            }
+            let best = (1...min(main.count, 8)).max { a, b in size(lay(a).1, CGFloat(a)) < size(lay(b).1, CGFloat(b)) } ?? 1
+            (spot, rows) = lay(best); cols = CGFloat(best); straight = true
+        } else {
+            // It branches: each step beneath all those that lead to it, near the middle of them.
+            var deep: [Int: Int] = [0: 0]; for _ in nodes { for (k, l) in links.enumerated() where !backs.contains(k) && (deep[l.0] ?? 0) + 1 > (deep[l.1] ?? 0) { deep[l.1] = (deep[l.0] ?? 0) + 1 } }
+            let level = Dictionary(grouping: nodes.indices, by: { deep[$0] ?? 0 }); rows = (level.keys.max() ?? 0) + 1; cols = CGFloat(level.values.map(\.count).max() ?? 1)
+            for d in 0..<rows {
+                let l = (level[d] ?? []).map { i -> (Int, CGFloat) in let p = links.filter { $0.1 == i }.compactMap { spot[$0.0]?.1 }; return (i, p.isEmpty ? (cols - 1) / 2 : p.reduce(0, +) / CGFloat(p.count)) }.enumerated().sorted { ($0.element.1, $0.offset) < ($1.element.1, $1.offset) }.map(\.element)
+                for (k, x) in l.enumerated() { spot[x.0] = (d, CGFloat(k) + (cols - CGFloat(l.count)) / 2) }
+            }
+        }
+        let cell = CGSize(width: area.width / cols, height: area.height / CGFloat(rows)), z = min(size(rows, cols), view.height * 0.052), thick = max(3, z * 0.11)
+        let folded = nodes.map { n in (1...3).map { Self.fold(n, cell.width * share / z - 0.8, most: 3).prefix($0) }.last.map(Array.init) ?? [n] }
+        let high = min(cell.height * 0.62, z * (CGFloat(folded.map(\.count).max() ?? 1) * 1.2 + 1.1)), wide = min(cell.width * share, z * ((folded.flatMap { $0 }.map(Self.ems).max() ?? 4) + 1.8))
+        func box(_ i: Int) -> CGRect { let s = spot[i] ?? (0, 0); return CGRect(x: area.minX + cell.width * (s.1 + 0.5) - wide / 2, y: area.minY + cell.height * (CGFloat(s.0) + 0.5) - high / 2, width: wide, height: high) }
+        let all = nodes.indices.map(box); var lanes = 0
+        for (nth, (x, y, label)) in links.enumerated() {
+            let p = all[x], t = all[y], (r1, r2) = (spot[x]!.0, spot[y]!.0); var l: [CGPoint]
+            func free(_ r: CGRect) -> Bool { !nodes.indices.contains { $0 != x && $0 != y && all[$0].intersects(r) } }
+            let level = abs(p.midY - t.midY) < 1, plumb = abs(p.midX - t.midX) < 1, both = links.contains { $0.0 == y && $0.1 == x }
+            if level, free(CGRect(x: min(p.maxX, t.maxX), y: p.midY - 1, width: max(0, max(p.minX, t.minX) - min(p.maxX, t.maxX)), height: 2)) { l = p.midX < t.midX ? [CGPoint(x: p.maxX, y: p.midY), CGPoint(x: t.minX, y: t.midY)] : [CGPoint(x: p.minX, y: p.midY), CGPoint(x: t.maxX, y: t.midY)] }
+            else if plumb, free(CGRect(x: p.midX - 1, y: min(p.maxY, t.maxY), width: 2, height: max(0, max(p.minY, t.minY) - min(p.maxY, t.maxY)))) { l = p.midY < t.midY ? [CGPoint(x: p.midX, y: p.maxY), CGPoint(x: t.midX, y: t.minY)] : [CGPoint(x: p.midX, y: p.minY), CGPoint(x: t.midX, y: t.maxY)] }
+            else if abs(r1 - r2) == 1 { let down = r2 > r1, a = down ? p.maxY : p.minY, b = down ? t.minY : t.maxY, m = (a + b) / 2; l = [CGPoint(x: p.midX, y: a), CGPoint(x: p.midX, y: m), CGPoint(x: t.midX, y: m), CGPoint(x: t.midX, y: b)] }
+            else {
+                // Far apart: around the outside, between the rows and down the edge.
+                lanes += 1; let edge = area.maxX - cell.width * 0.12 * 0.5 - CGFloat(lanes - 1) * thick * 3, gap = (cell.height - high) / 2, y1 = p.maxY + gap * 0.62, y2 = t.minY - gap * 0.62
+                l = [CGPoint(x: p.midX, y: p.maxY), CGPoint(x: p.midX, y: y1), CGPoint(x: edge, y: y1), CGPoint(x: edge, y: y2), CGPoint(x: t.midX, y: y2), CGPoint(x: t.midX, y: t.minY)]
+            }
+            // There and back again: beside each other, not on top.
+            if both, l.count == 2 { let d = (x < y ? -1 : 1) * z * 0.42; l = l.map { CGPoint(x: $0.x + (level ? 0 : d), y: $0.y + (level ? d : 0)) } }
+            let back = backs.contains(nth), side = straight && (rest.contains(x) || rest.contains(y))
+            draw("<polyline points=\"\(l.map { "\($0.x),\($0.y)" }.joined(separator: " "))\" fill=\"none\" stroke=\"\(back ? "#e5484d" : side ? "#8a94a6" : "#44506a")\" stroke-width=\"\(thick)\"\(back ? " stroke-dasharray=\"\(thick * 3) \(thick * 2)\"" : "") marker-end=\"arrow\"/>", nodes[x] + "→" + nodes[y])
+            if !label.isEmpty {
+                // On a straight way in the middle. Where it bends, over the corner by the step it leads to, since several may leave from one place;
+                // going around the outside, where it first turns.
+                var s = z * 0.8; let word = Self.ems(label) * s, (from, to) = (x, y)
+                func tell(_ x: CGFloat, _ y: CGFloat, _ side: String) { draw("<text x=\"\(x)\" y=\"\(y)\" font-size=\"\(s)\" text-anchor=\"\(side)\" fill=\"#b45309\" font-weight=\"bold\">\(Self.safe(label))</text>", nodes[from] + "→" + nodes[to]) }
+                if l.count == 2 { let u = l[0], w = l[1]; if level { s = min(s, abs(u.x - w.x) * 0.94 / max(1, Self.ems(label))); tell((u.x + w.x) / 2, both && x > y ? u.y + s * 1.05 : u.y - s * 0.4, "middle") } else { let left = both && x < y; tell(u.x + (left ? -s : s) * 0.4, (u.y + w.y) / 2 + s * 0.3, left ? "end" : "start") } }
+                else if l.count == 4 { let right = t.midX > p.midX, y = l[1].y + (t.midY > p.midY ? -s * 0.35 : s * 1.05)
+                    // Over the corner, unless a step stands there; then between two of them.
+                    let over = CGRect(x: t.midX - word / 2, y: y - s * 0.85, width: word, height: s), busy = all.contains { $0.intersects(over) }
+                    if busy { let half = cell.width - wide; if half < word { s = max(z * 0.5, half / max(1, Self.ems(label))) } }
+                    tell(busy ? p.midX + (right ? 1 : -1) * cell.width * 0.5 : t.midX, y, "middle") }
+                else { tell(l[2].x - s * 0.4, l[2].y - s * 0.35, "end") }
+            }
+        }
+        for (i, n) in nodes.enumerated() {
+            let b = all[i], ask = forks.contains(i) || n.hasSuffix("？") || n.hasSuffix("?"), end = i == main.first || i == main.last
+            let (fill, line) = paint[i].map { ($0, $0) } ?? (ask ? ("#fff1c7", "#e59a0c") : straight && rest.contains(i) ? ("#ffe4e1", "#e5484d") : end ? ("#cfeee6", "#0f8b86") : ("#e4eefe", "#2f6fed"))
+            draw("<rect x=\"\(b.minX)\" y=\"\(b.minY)\" width=\"\(b.width)\" height=\"\(b.height)\" rx=\"\(min(b.height, b.width) * (end ? 0.45 : 0.2))\" fill=\"\(fill)\"\(paint[i] == nil ? "" : " fill-opacity=\"0.25\"") stroke=\"\(line)\" stroke-width=\"\(thick)\"/>", n)
+            for (k, t) in folded[i].enumerated() { draw("<text x=\"\(b.midX)\" y=\"\(b.midY + z * (0.36 + 1.2 * (CGFloat(k) - CGFloat(folded[i].count - 1) / 2)))\" font-size=\"\(z)\" text-anchor=\"middle\" fill=\"#1c2433\" font-weight=\"\(end ? "bold" : "normal")\">\(Self.safe(t))</text>", n) }
         }
         return .figures(out)
     }

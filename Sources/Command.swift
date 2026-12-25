@@ -474,10 +474,10 @@ struct Markup {
             while i < rest.endIndex { let c = rest[i]; if let k = q { if c == k { q = nil } } else if c == "\"" || c == "'" { q = c } else if c == ">" { end = i; break }; i = rest.index(after: i) }
             guard var e = end else { break }
             // Words and tables come with what is inside them.
-            for t in ["text", "table", "chart"] where rest.lowercased().hasPrefix("<" + t) && !rest[...e].hasSuffix("/>") { guard let z = rest.range(of: "</\(t)>", options: .caseInsensitive) else { break scan }; e = rest.index(before: z.upperBound) }
+            for t in ["text", "table", "chart", "flow"] where rest.lowercased().hasPrefix("<" + t) && !rest[...e].hasSuffix("/>") { guard let z = rest.range(of: "</\(t)>", options: .caseInsensitive) else { break scan }; e = rest.index(before: z.upperBound) }
             // Said on the element instead of behind the fence.
             if rest.lowercased().hasPrefix("<svg"), rest[...e].range(of: #"\sscreen[\s>/]"#, options: .regularExpression) != nil { out.append("sheet screen") }
-            out.append("ink " + (rest.lowercased().hasPrefix("<table") || rest.lowercased().hasPrefix("<chart") ? String(rest[...e]) : rest[...e].replacingOccurrences(of: "\n", with: " "))); sketch = String(rest[rest.index(after: e)...])
+            out.append("ink " + (["<table", "<chart", "<flow"].contains(where: rest.lowercased().hasPrefix) ? String(rest[...e]) : rest[...e].replacingOccurrences(of: "\n", with: " "))); sketch = String(rest[rest.index(after: e)...])
         }
         if last { sketch = "" }
         return out

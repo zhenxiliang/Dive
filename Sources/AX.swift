@@ -346,6 +346,8 @@ enum AX {
             if kind == nil && isRow && f.height > 0 { kind = "row" }
             if kind == nil && ["AXImage", "AXGroup", "AXStaticText"].contains(role) && !name.isEmpty && kids.count <= 3 && actions(n.e).contains(kAXPressAction) { kind = "item" }
 
+            if role == "AXDateTimeArea", case let l = Moment.parts(n.e), !l.isEmpty { kind = "time"; descend = false; value = Moment.read(l); if value.isEmpty { value = "没填，写成 \(Moment.form(l))" } }
+
             if let kind, f.width >= 3, f.height >= 3 || isMenu {
                 if name.isEmpty { name = S(10) }
                 if name.isEmpty || sub.hasPrefix("AXFullScreen") { name = titlebar[sub] ?? S(11) }
@@ -364,7 +366,7 @@ enum AX {
                 // "View", "Edit" and the like repeat on every row; the text beside them tells them apart.
                 if ["button", "link", "checkbox"].contains(kind) && name.count <= 6 && !near.0.isEmpty && abs(near.1.midY - f.midY) < 14 && near.1.midX < f.midX { line += "（\(near.0.clipped(30))）" }
                 if secure { line += " (密码框，禁止操作)" }
-                if ["field", "textarea", "search", "combo", "popup", "slider"].contains(kind) && !value.isEmpty { line += " = \"\(value.oneLine.clipped(120))\"" }
+                if ["field", "textarea", "search", "combo", "popup", "slider", "time"].contains(kind) && !value.isEmpty { line += " = \"\(value.oneLine.clipped(120))\"" }
                 if ["checkbox", "switch", "radio", "tab"].contains(kind) && (value == "1" || selected) { line += " [开]" }
                 else if selected { line += " [选中]" }
                 if let ex = v[15] as? Bool, ex { line += " [已展开]" }

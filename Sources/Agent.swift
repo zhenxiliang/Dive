@@ -1881,6 +1881,11 @@ import Vision
 
         case .set(let n, let t):
             guard let el = s.elems.first(where: { $0.id == n }) else { return .fail("没有这个编号") }
+            if el.role == "time" {
+                set("填 \(t.oneLine.clipped(16))", .acting); ui?.cursor(to: CGPoint(x: el.frame.midX, y: el.frame.midY), label: "输入", tap: false)
+                let (ok, now) = await Task.detached(priority: .userInitiated) { () -> (Bool, String) in let l = Moment.parts(el.ref), ok = Moment.fill(l, t); return (ok, Moment.read(l)) }.value
+                return ok ? .ok("已填入 \(now)") : .fail("没填进去，现在是「\(now.isEmpty ? "没填" : now)」。写成 \(Moment.form(Moment.parts(el.ref)))")
+            }
             draft = t; desk = el.role == "search" || el.secure ? nil : el.ref
             if el.secure { return .fail("密码框，请用户自己处理") }
             if !["field", "textarea", "search", "combo"].contains(el.role) && !AX.settable(el.ref, kAXValueAttribute) { return .fail("#\(n) 不是输入框") }
@@ -2286,6 +2291,7 @@ import Vision
                 ui?.ink.near = s.elems; ui?.ink.underline(l, a); return .ok("")
             }
             var x = x
+            if x.lowercased().hasPrefix("<flow") { plotted = true }
             if x.lowercased().hasPrefix("<chart") || x.lowercased().hasPrefix("<table") {
                 plotted = true
                 // What it has read, been told and noted down in this conversation, but not what it wrote itself.
