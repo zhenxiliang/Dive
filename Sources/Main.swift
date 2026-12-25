@@ -1,6 +1,9 @@
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
+#if DEV
+import ScreenCaptureKit
+#endif
 import ServiceManagement
 import SwiftUI
 
@@ -26,6 +29,7 @@ import SwiftUI
 @MainActor final class Delegate: NSObject, NSApplicationDelegate, AgentUI, Hands {
     private var hud: HUD!
     private var overlay: Overlay!
+    private(set) var ink: Ink!
     private var bubble: Bubble!
     let agent = Agent()
     let voice = Voice()
@@ -58,7 +62,8 @@ import SwiftUI
                 others.filter { kill($0.processIdentifier, 0) == 0 }.forEach { $0.forceTerminate() }
             }
         }
-        hud = HUD(); overlay = Overlay(); bubble = Bubble()
+        hud = HUD(); overlay = Overlay(); bubble = Bubble(); ink = Ink()
+        ink.changed = { [weak self] on in self?.hud.model.inked = on; Aim.drawn = on }; ink.still = { [weak self] t in guard let v = self?.agent.view, v.running else { return nil }; return v.lastChange <= t }; hud.model.wipe = { [weak self] in self?.ink.wipe(nil) }
         Input.watch()
         agent.ui = self
         let m = hud.model
@@ -289,8 +294,6 @@ import SwiftUI
     func confirm(_ what: String, always: String?) async -> Bool? { await hud.confirm(what, always: always) }
     func cancelConfirm() { hud.resolve(false) }
     func cursor(to p: CGPoint, label: String, tap: Bool) { bubble.acted = (p, nowMs()); overlay.move(to: p, label, tap: tap) }
-    func mark(_ r: CGRect, _ text: String) { overlay.mark(r, text) }
-    func clearMarks() { overlay.clear() }
 
     // MARK: test channel
 
@@ -447,6 +450,34 @@ import SwiftUI
             if let k = s.shot?.look, let q = Self.red(k) { r["red"] = q }
             if let j = s.shot { r["size"] = "\(j.size)"; r["bytes"] = j.jpeg.count; if let f = o["save"] as? String { try? j.jpeg.write(to: URL(fileURLWithPath: f)) } }
             return r
+        case "ink" where Prefs.headless:
+            // What the person would see: the target window, or an empty desktop, with the drawing on top.
+            guard let f = o["save"] as? String else { return ["said": ink.said, "letters": Prefs.letters, "places": ink.places] }
+            var j: Data?, c = NSScreen.screens.first.map { CGRect(origin: .zero, size: $0.frame.size) } ?? .zero
+            if let n = o["app"] as? String { let s = await agent.look(n, desktop: false); j = s.shot?.jpeg; c = s.crop }
+            else if let g = o["on"] as? String { j = LiveView.jpeg(CIImage(color: g == "dark" ? CIColor(red: 0.13, green: 0.14, blue: 0.17) : CIColor(red: 0.93, green: 0.94, blue: 0.96)).cropped(to: CGRect(x: 0, y: 0, width: c.width * 1.3, height: c.height * 1.3))) }
+            guard let j else { return ["error": "没有底图"] }
+            try? (ink.over(j, crop: c) ?? j).write(to: URL(fileURLWithPath: f)); return ["said": ink.said, "letters": Prefs.letters]
+        #if DEV
+        case "panel" where Prefs.headless:
+            // The real thing, animation and all, on a window nobody sees: what is on it after so many milliseconds.
+            Ink.apart = true; let k = Ink(); Ink.apart = false; defer { k.wipe(nil) }
+            var m = Markup(); let dir = o["dir"] as? String ?? NSTemporaryDirectory(), t0 = nowMs()
+            for l in o["lines"] as? [String] ?? [] { for x in m.feed(l) { if case .command(let c) = Parser.parse(x) { switch c { case .sheet(let d, let p): k.open(d ?? .screen, p, crop: .zero, tie: nil); case .ink(let s) where !s.isEmpty: if let w = k.draw(s) { return ["error": w] }; default: break } } } }
+            var out: [String] = []
+            for ms in o["at"] as? [Double] ?? [200, 2000] {
+                try? await Task.sleep(for: .milliseconds(max(1, ms - (nowMs() - t0))))
+                guard let id = k.windows.first, let all = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false), let w = all.windows.first(where: { Int($0.windowID) == id }) else { return ["error": "找不到窗口"] }
+                let c = SCStreamConfiguration(); c.width = Int(w.frame.width); c.height = Int(w.frame.height); c.showsCursor = false
+                guard let i = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: c), let j = LiveView.jpeg(CIImage(cgImage: i).composited(over: CIImage(color: CIColor(red: 0.3, green: 0.33, blue: 0.38)).cropped(to: CGRect(x: 0, y: 0, width: i.width, height: i.height)))) else { return ["error": "截不到"] }
+                try? j.write(to: URL(fileURLWithPath: dir + "/panel-\(Int(ms)).jpg")); out.append("\(Int(nowMs() - t0))")
+            }
+            return ["at": out]
+        #endif
+        #if DEV
+        case "sees" where Prefs.headless: let s = await agent.sees(); return ["shot": s.shot != nil, "pid": Int(s.snap.pid), "windows": s.windows, "chars": s.text.count]
+        case "touch" where Prefs.headless: Agent.touched = true; return ["ok": true]
+        #endif
         case "press_close": return ["closed": await bubble.pressClose()]
         case "press":
             let how = o["how"] as? String ?? "post", pts = (o["at"] as? [[Double]] ?? [[37, 34]]).map { CGPoint(x: $0[0], y: $0[1]) }
@@ -560,7 +591,7 @@ import SwiftUI
                 return ["error": "没找到"]
             }.value
         case "draw_bar" where Prefs.headless:
-            let m = HUDModel(); m.task = o["task"] as? String ?? ""; m.status = o["status"] as? String ?? ""; m.heard = o["heard"] as? String ?? ""; m.phase = .acting; m.mic = true; m.confirm = o["confirm"] as? String; m.always = o["always"] as? String; m.offer = o["offer"] as? String
+            let m = HUDModel(); m.task = o["task"] as? String ?? ""; m.status = o["status"] as? String ?? ""; m.heard = o["heard"] as? String ?? ""; m.phase = .acting; m.mic = true; m.confirm = o["confirm"] as? String; m.always = o["always"] as? String; m.offer = o["offer"] as? String; m.inked = o["inked"] as? Bool ?? false
             let v = NSHostingView(rootView: HUDView(m: m).frame(width: 472).padding(12).background(Color(white: 0.75))); v.frame = NSRect(origin: .zero, size: v.fittingSize)
             v.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(250))
             guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return ["error": "rep"] }
@@ -575,7 +606,7 @@ import SwiftUI
             v.cacheDisplay(in: v.bounds, to: r)
             try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: o["save"] as? String ?? "/tmp/settings.png")); return ["ok": true]
         // The test copy has a list of its own; the one in the settings is left alone.
-        case "pin" where Prefs.headless: guard let n = o["app"] as? String, let r = Apps.running(n) else { return ["error": "app"] }; agent.pinned = r.processIdentifier; agent.besides = []; return ["ok": true]
+        case "pin" where Prefs.headless: guard let n = o["app"] as? String, let r = Apps.running(n) else { return ["error": "app"] }; agent.pinned = r.processIdentifier; agent.besides = []; return ["ok": true, "pid": Int(r.processIdentifier)]
         case "direct" where Prefs.headless: Prefs.direct = o["places"] as? [String] ?? []; return ["direct": Prefs.direct]
         case "hide" where Prefs.headless: Prefs.hidden = o["ids"] as? [String] ?? []; return ["hidden": Prefs.hidden, "windows": Apps.windows().map { $0.split(separator: "「")[0] }.map(String.init)]
         case "habits" where Prefs.headless: if let l = o["set"] as? [String] { Habits.set(l) }; return ["all": Habits.all, "in_prompt": Brain.system(Models.pick("fast")).contains("用户的习惯")]

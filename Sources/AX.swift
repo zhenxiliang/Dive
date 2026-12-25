@@ -13,6 +13,8 @@ struct Elem {
     let enabled: Bool
     let focused: Bool
     let secure: Bool
+    /// Chosen by the person or for them: a selected row, a ticked box.
+    var picked = false
 }
 
 struct Snapshot {
@@ -345,7 +347,7 @@ enum AX {
                     descend = kind == "row" || isMenu
                 }
                 let id = s.elems.count + 1
-                s.elems.append(Elem(id: id, ref: n.e, role: kind, name: name.oneLine, value: value, frame: f, enabled: enabled, focused: focused, secure: secure))
+                s.elems.append(Elem(id: id, ref: n.e, role: kind, name: name.oneLine, value: value, frame: f, enabled: enabled, focused: focused, secure: secure, picked: selected || kind == "checkbox" && value == "1"))
                 var line = "#\(id) \(kind)"
                 if !name.isEmpty { line += " \"\(name.oneLine.ends(whole ? 200 : kind == "row" ? 90 : 60))\"" }
                 // "View", "Edit" and the like repeat on every row; the text beside them tells them apart.
@@ -391,6 +393,29 @@ enum AX {
     }
 
     /// Short text of a row or an unnamed control.
+    /// Adds a row to the ones chosen in its list, or takes it out again.
+    static func also(_ row: AXUIElement) -> Bool {
+        var at = row
+        for _ in 0..<4 {
+            guard let up = elem(at, kAXParentAttribute) else { return false }
+            at = up; guard ["AXTable", "AXOutline", "AXList", "AXBrowser"].contains(str(up, kAXRoleAttribute)) else { continue }
+            guard settable(up, kAXSelectedRowsAttribute) else { return false }
+            let now = elems(up, kAXSelectedRowsAttribute), had = now.contains { CFEqual($0, row) }, want = had ? now.filter { !CFEqual($0, row) } : now + [row]
+            guard AXUIElementSetAttributeValue(up, kAXSelectedRowsAttribute as CFString, want as CFArray) == .success else { return false }
+            usleep(40_000); return elems(up, kAXSelectedRowsAttribute).count == want.count
+        }
+        return false
+    }
+    /// The words inside something, in order, a handful at most.
+    static func words(_ e: AXUIElement) -> [String] {
+        var out: [String] = [], queue = [(e, 0)], i = 0
+        while i < queue.count, i < 80, out.count < 12 {
+            let (x, d) = queue[i]; i += 1
+            if d > 0, let t = [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].map({ str(x, $0) }).first(where: { !$0.isEmpty }), !out.contains(t) { out.append(t.oneLine) }
+            if d < 5 { queue += elems(x, kAXChildrenAttribute).map { ($0, d + 1) } }
+        }
+        return out
+    }
     private static func gather(_ kids: [AXUIElement], _ depth: Int) -> String {
         var out: [String] = []
         for k in kids.prefix(8) {

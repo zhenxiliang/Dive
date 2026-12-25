@@ -14,8 +14,8 @@ import Vision
     func confirm(_ what: String, always: String?) async -> Bool?
     func cancelConfirm()
     func cursor(to p: CGPoint, label: String, tap: Bool)
-    func mark(_ r: CGRect, _ text: String)
-    func clearMarks()
+    /// What is drawn on the screen itself.
+    var ink: Ink! { get }
 }
 
 @MainActor final class Agent {
@@ -178,8 +178,9 @@ import Vision
     // MARK: entry points
 
     /// What is going on, for judging whether a remark is meant for Dive.
-    var situation: String {
-        if busy { return "Dive 正在做：\((job?.goal ?? goalNow).clipped(160))" + (telling ? "（正在替主人写要发给别人的话，主人可能还在接着口述内容）" : "") }
+    var situation: String { doing + (ui?.ink.empty == false ? "。屏幕上还留着 Dive 画的图" : "") }
+    private var doing: String {
+        if busy { return "Dive 正在做：\((job?.goal ?? goalNow).clipped(160))" + (telling ? "（正在替主人写要发给别人的话，主人可能还在接着口述内容）" : "") + (yours ? "（正在教主人自己操作，圈好了一步，等他动手；他说“好了”“然后呢”“找不到”都是在跟 Dive 说）" : "") }
         let ago = Int((nowMs() - lastEnd) / 1000)
         if asking, ago < 60 { return "Dive \(ago) 秒前问了主人：\(lastSummary.clipped(120))" }
         return lastEnd > 0 && ago < 90 ? "Dive 空闲，\(ago) 秒前做完：\(goalNow.clipped(80))，结果：\(lastSummary.clipped(80))" + (ago < 20 && (wrote || Safety.meansToSend(goalNow)) ? "（主人可能还在接着口述要发的内容）" : "") : "Dive 空闲"
@@ -237,10 +238,10 @@ import Vision
     }
     private func take(_ s: String, _ raw: String, _ urgent: Bool, _ goal: String?) {
         guard busy else { begin(goal ?? raw, .none); return }
-        saidId += 1
+        saidId += 1; refused = []; erased = []
         inbox.append(Said(id: saidId, text: s, raw: raw, urgent: urgent, extra: goal == nil))
         if let goal { goalNow = goal; if var j = job { j.goal = goal; j.save(); job = j } }
-        if urgent { recall(); gen?.cancel(); set("收到，正在调整", .thinking) } else if inRound || goal == nil { alongside(saidId, raw) }
+        if urgent { recall(); gen?.cancel(); set("收到，正在调整", .thinking) } else if (inRound || goal == nil) && !yours { alongside(saidId, raw) }
     }
     /// The model cannot take in more while it is answering, so what is said meanwhile goes out as a request of its own, at once.
     /// Questions are answered straight away; actions are worked out ahead; anything that needs a fresh look waits for the next round.
@@ -307,7 +308,7 @@ import Vision
         shelf = []; follow = []; back?.cancel(); back = nil
         abort()
         ui?.cancelConfirm()
-        ui?.clearMarks()
+        ui?.ink.wipe(nil)
         Input.unfocus()
         endMission()
         set(why, .idle); tell()
@@ -341,6 +342,8 @@ import Vision
     private func set(_ s: String, _ p: Phase) { phase = p; ui?.agent(status: s, phase: p) }
 
     private func front() -> pid_t? {
+        // The hidden test copy sees the window it was given and nothing else. With that one gone it sees nothing, least of all what the person is doing.
+        if Prefs.headless { return pinned.flatMap { p in NSRunningApplication(processIdentifier: p).map { _ in p } } }
         let f = NSWorkspace.shared.frontmostApplication
         if let f, f.processIdentifier != getpid(), !Prefs.isHidden(f) { return f.processIdentifier }
         // Dive itself is in front, its icon having just been clicked: what is meant lies behind it.
@@ -697,7 +700,7 @@ import Vision
         var receipts: [String] = []
         var wantImage = true, desktop = false, screen: Int?, stuck = false
         var stale = 0, badLines = 0, repeats = 0, firstAct = 0.0, tried: [Int: Int] = [:], triedFrom: [Int: Double] = [:], lastSig = 0, idleRounds = 0, poked = false, changed = true
-        Trace.shared.log("turn", ["goal": goal])
+        Trace.shared.log("turn", ["goal": goal]); ui?.ink.task += 1; refused = []; erased = []; aftermath = ""; warned = false; if said.count > 6000 { said = String(said.suffix(3000)) }; said += "\n" + goal
         goalNow = goal
         note += Hearing.note(goal)
         note += "\n[现在] \(Self.today())"
@@ -724,7 +727,7 @@ import Vision
         }
 
         // Plain commands are carried out here and now; the model is only asked if that fails.
-        if from == nil, job == nil, hold != .live, let q = Quick.again(goal, lastScroll) ?? Quick.parse(goal, app: appName()) {
+        if from == nil, job == nil, hold != .live, let q = (ui?.ink.empty == false && Quick.wipes(goal) ? [Command.clear([])] : nil) ?? Quick.again(goal, lastScroll) ?? Quick.parse(goal, app: appName()) {
             let seen = q.contains { if case .open = $0 { return true }; return false } ? Seen() : await observe(image: false, desktop: false)
             var last = "", failed = false
             for c in q {
@@ -947,7 +950,8 @@ import Vision
                 while frozen || !allowed(c) && inbox.isEmpty { if !live(e) { g.cancel(); return }; try? await Task.sleep(for: .milliseconds(8)) }
                 // More was said in the meantime, so this is not the end after all.
                 if urgent || !inbox.isEmpty && (c.ends || !allowed(c)) { onward = true; break }
-                await yieldToUser(e)
+                // Drawing on the screen is in nobody's way.
+                if !c.inky { await yieldToUser(e) }
                 guard live(e) else { g.cancel(); return }
                 if firstAct == 0, c != .look(desktop: false) { firstAct = nowMs() - t0 }
                 if hold != .none, c != .look(desktop: false) { acted = true }
@@ -955,6 +959,12 @@ import Vision
                 let r = await exec(c, seen.snap, seen.crop, e)
                 guard live(e) else { g.cancel(); return }
                 ran.append(l.trimmingCharacters(in: .whitespaces)); ranNow = ran
+                // Stroke after stroke: only what went wrong is worth telling, and the number at the end.
+                if c.inky, case .ok(let m) = r {
+                    if !m.isEmpty { receipts.append((m.hasPrefix("画上") ? "✓ " : "✗ \(l.oneLine.dropFirst(4).description.clipped(60)) → ") + m) }
+                    if !m.isEmpty || Prefs.headless { Trace.shared.log("cmd", ["step": step, "line": m.hasPrefix("画上") ? "svg" : l.clipped(220), "r": m]) }
+                    continue
+                }
                 // Spelled by the model after thinking it over, and it worked: that is how the word is written.
                 if mission == nil, case .ok = r {
                     switch c {
@@ -966,6 +976,7 @@ import Vision
                 if !doubts.isEmpty { for d in doubts where l.contains(d.maybe) && !l.contains(d.heard) && once.insert("→" + d.heard).inserted { Hotwords.proved(d.heard, d.maybe) } }
                 if mission != nil, case .ok(let m) = r, ["click", "use", "double", "path", "key", "hold", "right", "middle", "long", "move", "down", "up", "drag", "scroll", "slide", "type", "set", "shape", "reflex"].contains(where: { l.trimmingCharacters(in: .whitespaces).hasPrefix($0) }) { history.append("\(clock)  \(l.trimmingCharacters(in: .whitespaces).clipped(46)) → \(m.isEmpty ? "已送达" : m)") }
                 Trace.shared.log("cmd", ["step": step, "line": Self.discreet(l, c).clipped(140), "r": Self.quiet(c, r), "run": Int(nowMs() - began)])
+                if !aftermath.isEmpty { if case .fail = r {} else { receipts.append("✓ " + aftermath); wantImage = true }; aftermath = "" }
                 switch r {
                 case .ok(let m): receipts.append("✓ \(l.oneLine.clipped(70))\(m.isEmpty ? "" : " → \(m)")")
                 case .changed(let m): receipts.append("✓ \(l.oneLine.clipped(70)) → \(m)"); wantImage = true
@@ -1219,6 +1230,9 @@ import Vision
             if Prefs.headless, let j = out.closeup { try? j.write(to: URL(fileURLWithPath: NSTemporaryDirectory() + "dive-closeup.jpg")) }
             #endif
         }
+        // As the person sees it, with what has been drawn on top.
+        if mission == nil, let ink = ui?.ink, !ink.empty, let j = out.shot, let d = ink.over(j.jpeg, crop: out.crop) { out.shot = Shot(jpeg: d, crop: j.crop, size: j.size, look: j.look, at: j.at) }
+        let drawing = mission == nil && out.closeup == nil && (stepNow <= 1 || ui?.ink.recent == true) ? ui?.ink.paper() : nil
         // Secure fields on screen: keep the picture on this Mac.
         let veiled = out.snap.hasSecure
         if out.snap.hasSecure { out.shot = nil; out.closeup = nil }
@@ -1231,10 +1245,11 @@ import Vision
         if pid == 0 { s += "[目标] 还没有目标应用，用 open 打开\n" }
         else if out.snap.window == nil { s += "[目标] \(out.snap.app)，没有打开的窗口\n" }
         else { s += "[目标] \(out.snap.app)「\(out.snap.title.oneLine.clipped(60))」\(front ? "前台" : "后台")\n" }
+        if let ink = ui?.ink, !ink.empty { s += "[你画在屏幕上的] \(ink.said)。它们浮在窗口上面，不属于任何应用，截图里看得到。括号里是每一笔的名字：不要哪样就写 clear 加它的名字，可以连写几个。要在纸上接着添或者改，用 ```svg add。跟这次的事无关、或者挡着要看的内容，就先 clear\n" }
         // The first time it is worth a short wait; after that the list is brought up to date in the background.
         let own = fence, reading = Task { await Tabs.shared.refresh(only: own) }
         if windowsTold.isEmpty { await reading.value }
-        out.windows = "[所有窗口] " + Apps.windows().joined(separator: "；") + "\n" + Tabs.shared.line(besides: out.snap.window)
+        out.windows = "[所有窗口] " + Apps.windows(only: own).joined(separator: "；") + "\n" + Tabs.shared.line(besides: out.snap.window)
         if out.snap.windowID != 0, !LiveView.shareable(out.snap.windowID) { s += "[状态] 这个应用不允许被截图，看不到画面是正常的，不是出错。只用下面的控件信息操作\n" }
         else if out.snap.windowID != 0, !LiveView.visible(out.snap.windowID) { s += "[状态] 窗口不在用户当前的桌面空间，截图可能是旧的；控件信息仍然是最新的\n" }
         else if out.snap.windowID != 0, frontedAt < 0, LiveView.covered(out.snap.windowID) { s += "[状态] 窗口被别的窗口完全挡住，画面有可能停住不动；front 能把它露出来\n" }
@@ -1245,12 +1260,13 @@ import Vision
         }
         if Safety.isHumanCheck(out.snap.lines) { s += "[状态] 页面上有真人验证。不要替用户点、拖或猜，用 ask 请他自己完成，或者换别的来源\n" }
         if out.closeup != nil { s += "[放大图] 第二张图是整图里 \(zoomNote) 的那一块，只用来看清楚；坐标仍然按第一张整图写。编号、金额、名字这类只有每个字都确实看清了才能报，有一个字要靠猜，就直接说看不清，绝不要编\n" }
+        if let drawing, out.shot != nil { out.closeup = drawing; s += "[你的画] 第二张图是你画在屏幕上的那张纸，灰色只是衬底，深灰是纸外面。位置按那张纸自己的坐标。出了框、叠在一起、看不清、画错的，用 ```svg add 同名重写\n" }
         if veiled { s += "[截图] 窗口里有密码框，画面不发给你，再 look 也不会有。你现在看不到画面，只有下面的控件信息：别说画面上有什么、被什么挡住，不确定就照实说看不到\n" } else if desktop { s += "[截图] \(screen.map { "第 \($0) 块屏" } ?? "目标所在的整块屏幕")\(dims)，相对这张图\n" } else if out.shot != nil { s += "[截图] 目标窗口\(dims)\n" } else if out.snap.windowID == 0 || LiveView.shareable(out.snap.windowID) { s += "[截图] 这轮没有附图，需要就写 look\n" }
         if !out.snap.lines.isEmpty {
             s += "[控件]\n" + out.snap.lines.joined(separator: "\n")
             if out.snap.truncated { s += "\n（控件太多，只列了一部分，其余看截图用坐标）" }
         } else if out.snap.window != nil { s += "[控件] 这个应用不提供控件信息，看截图用坐标操作" }
-        out.text = s
+        out.text = s; witness(s)
         out.ms = nowMs() - t0
         return out
     }
@@ -1323,6 +1339,19 @@ import Vision
             }
         }.value
     }
+    /// Where a passage stands, line by line, from its first words to its last. Read off the picture on this Mac, in points.
+    private func phrase(_ from: String, _ to: String, _ crop: CGRect) async -> [CGRect]? {
+        guard let (pb, at) = view.frame(), at.width > 0, abs(at.width - crop.width) < 2 else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> [CGRect]? in
+            let o = VNRecognizeTextRequest()
+            o.recognitionLevel = .accurate; o.usesLanguageCorrection = false; o.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+            try? VNImageRequestHandler(cvPixelBuffer: pb).perform([o])
+            let all = (o.results ?? []).compactMap { ob in ob.topCandidates(1).first.map { (t: $0, box: ob.boundingBox) } }
+            return Passage.find(from, to, all.map { (Passage.Line(text: $0.t.string, box: CGRect(x: $0.box.minX, y: 1 - $0.box.maxY, width: $0.box.width, height: $0.box.height)), $0.t) }) { t, r in
+                (try? t.boundingBox(for: r))??.boundingBox
+            }?.map { CGRect(x: at.minX + $0.minX * at.width, y: at.minY + $0.minY * at.height, width: $0.width * at.width, height: $0.height * at.height) }
+        }.value
+    }
     /// Turns any way of naming a target into a point. Words are looked up among the controls first, then read off the screen.
     private func locate(_ p: Place, _ s: Snapshot, _ crop: CGRect) async -> Found {
         var raw = "", hint: String?
@@ -1378,16 +1407,22 @@ import Vision
             if k == .send, let stop = await settled(e) { return stop }
             let open = k == .send ? here.map(Prefs.sendsDirect) == true : Prefs.direct.contains(k.key), words = goalNow + "\n" + (job?.goal ?? "")
             let asked = open ? await meant(k, words) : false
-            func free() -> Bool { k == .send && here.map(granted.contains) == true || open && (asked || Safety.asksFor(k, goalNow + "\n" + (job?.goal ?? ""))) }
+            // Leave to delete without asking is leave to do it once for what was said. What is still there afterwards was not meant.
+            let second = k == .erase && !erased.isEmpty
+            func free() -> Bool { if second { return false }; return k == .send && here.map(granted.contains) == true || open && (asked || Safety.asksFor(k, goalNow + "\n" + (job?.goal ?? ""))) }
             // Only what the person asked for, in words of their own: neither a page nor the model can decide that.
             if free() {
                 // They may still be about to say "算了，先不发".
                 while hold != .none || frozen, live(e), !urgent { try? await Task.sleep(for: .milliseconds(10)) }
                 if !live(e) { return .fail("已停止") }
                 if urgent { return .fail("用户刚改了主意，先看他说了什么") }
-                if free() { Trace.shared.log("direct", ["kind": k.rawValue]); if k == .send { wrote = true }; return nil }
+                if free() {
+                    Trace.shared.log("direct", ["kind": k.rawValue]); if k == .send { wrote = true }
+                    if k == .erase { settle(k, await stakes(k).names) }
+                    return nil
+                }
             }
-            let no = await ask(s, always: here, e)
+            let no = await ask(s, always: here, e, about: k)
             if no == nil, let here { granted.insert(here); wrote = true }
             return no
         case .confirm(let s): return await ask(s, always: nil, e)
@@ -1423,13 +1458,71 @@ import Vision
         let host = await Task.detached { (w ?? AX.mainWindow(pid)).flatMap { AX.page($0) }.flatMap { (AX.attr($0.area, "AXURL") as? URL)?.host() } ?? "" }.value
         return Safety.post(host)
     }
-    private func ask(_ s: String, always: String?, _ e: Int) async -> Outcome? {
+    /// What has been said no to since the person last spoke.
+    private var refused: Set<String> = []
+    /// The control about to be pressed, while that is being decided.
+    private var pressing: Elem?
+    /// What a yes would touch: the rows that are chosen, the row the button stands in, or the words about to go out. Read afresh, as things
+    /// may have been chosen a moment ago. The names go into the question, so that it can be answered without seeing the window.
+    private func stakes(_ k: Safety.Kind?) async -> (at: [(CGRect, AXUIElement)], names: [String]) {
+        let pid = target, win = targetWindow, el = pressing
+        guard pid != 0, k != .settings, k != .run else { return ([], []) }
+        return await Task.detached(priority: .userInitiated) { () -> ([(CGRect, AXUIElement)], [String]) in
+            func small(_ r: CGRect) -> Bool { r.width > 6 && r.height > 6 && r.height < 220 }
+            if k == .send || k == .post {
+                guard let f = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute), ["AXTextField", "AXTextArea", "AXComboBox"].contains(AX.str(f, kAXRoleAttribute)) else { return (el.map { [($0.frame, $0.ref)] } ?? [], []) }
+                let r = AX.rect(f); return (small(r) ? [(r, f)] : [], AX.str(f, kAXSubroleAttribute) == "AXSecureTextField" ? [] : [AX.str(f, kAXValueAttribute)])
+            }
+            /// The nearest thing around a control that also holds some words: its row, its card.
+            func home(_ e: AXUIElement, _ r: CGRect) -> (CGRect, AXUIElement, String)? {
+                var at = e
+                for _ in 0..<6 {
+                    guard let up = AX.elem(at, kAXParentAttribute) else { return nil }
+                    at = up; let b = AX.rect(up), role = AX.str(up, kAXRoleAttribute)
+                    if role == "AXWindow" || role == "AXWebArea" || b.height > 220 { return nil }
+                    guard b.width > r.width * 1.8, b.height >= r.height else { continue }
+                    let own = Set([AX.str(e, kAXTitleAttribute), AX.str(e, kAXDescriptionAttribute)].map(\.folded)), t = AX.words(up).filter { !own.contains($0.folded) }
+                    if let first = t.first(where: { $0.count > 1 }) { return (b, up, first) }
+                }
+                return nil
+            }
+            let all = AX.snapshot(pid: pid, preferred: win, limit: 700, budgetMs: 300).elems
+            var out: [(CGRect, AXUIElement)] = [], names: [String] = []
+            for x in all where x.picked && ["row", "item", "checkbox"].contains(x.role) && small(x.frame) {
+                if x.role == "checkbox" { guard let h = home(x.ref, x.frame) else { continue }; out.append((h.0, h.1)); names.append(x.name.isEmpty ? h.2 : x.name) } else { out.append((x.frame, x.ref)); names.append(AX.words(x.ref).first ?? x.name) }
+            }
+            if out.isEmpty, let el { if let h = home(el.ref, el.frame) { return ([(h.0, h.1)], [h.2]) }; return (small(el.frame) ? [(el.frame, el.ref)] : [], []) }
+            return (out, names)
+        }.value
+    }
+    /// What has been deleted for this request, and what to tell the model about the last thing it was allowed to do.
+    private var erased: [String] = [], aftermath = ""
+    /// Once it is done the list looks different, and a glance at it alone reads as if nothing had been done yet.
+    private func settle(_ k: Safety.Kind, _ names: [String]) {
+        let l = names.map { $0.oneLine.clipped(40) }.filter { !$0.isEmpty }
+        if k == .erase { erased += l.isEmpty ? ["选中的那些"] : l; aftermath = "已经删掉了：\(l.isEmpty ? "刚才选中的" : l.joined(separator: "、"))。这就是用户要删的，不要再删别的；画面里剩下的、名字相近的，都不是他要删的。还差哪一样是他原话里点了名的，才接着删" }
+        else if k == .send, let t = l.first { aftermath = "已经发出去了：\(t)。不要重发" }
+    }
+    private func ask(_ s: String, always: String?, _ e: Int, about k: Safety.Kind? = nil) async -> Outcome? {
         do {
             guard let ui else { return .fail("没有界面可以确认") }
             // Never ask, or act on a yes, in the middle of a sentence.
             while hold != .none || frozen, live(e), !urgent { try? await Task.sleep(for: .milliseconds(10)) }
             if !live(e) { return .fail("已停止") }
             if urgent { return .fail("用户刚改了主意，先看他说了什么") }
+            // Shown before it is done: which ones, and where.
+            let what = await stakes(k), names = what.names.map { $0.oneLine.clipped(k == .send || k == .post ? 80 : 24) }.filter { !$0.isEmpty && !s.contains($0) }
+            if !live(e) { return .fail("已停止") }
+            // Once is enough. Until they say something new, a no stays a no.
+            let full = names.isEmpty ? s : s + "：" + names.prefix(4).joined(separator: "、") + (names.count > 4 ? " 等 \(names.count) 个" : "")
+            if refused.contains(full) { return .fail("这一件用户刚才已经说了不同意，没有再问他。写 done，说清楚没有做") }
+            if let first = what.at.first, let shot = seenShot {
+                var t = tieNow(); t?.item = first.1; t?.at = first.0
+                ui.ink.page = shot.look.map { ($0, shot.crop) }; ui.ink.taken = shot.at
+                ui.ink.stake(what.at.map(\.0), k == .erase ? "要删的 \(what.at.count) 个" : k == .send || k == .post ? "要发的" : "", tie: t)
+            }
+            defer { ui.ink.wipe(Ink.asked) }
+            let s = full
             set("等你确认：\(s)", .confirming)
             let yes = await ui.confirm(s, always: always)
             Trace.shared.log("confirm", ["what": s, "yes": yes.map { "\($0)" } ?? "没人回答"])
@@ -1440,6 +1533,8 @@ import Vision
                 if job?.waiting.contains(s) == false { job?.waiting.append(s); job?.save() }
                 return .fail("用户现在不在，这一步已记下，等他回来再确认。先做其他部分，不要重复尝试这一步")
             }
+            if yes == false { refused.insert(s) }
+            if yes == true, let k { settle(k, what.names) }
             return yes == true ? nil : .fail("用户没有同意：\(s)。不要再试同一件事")
         }
     }
@@ -1576,7 +1671,7 @@ import Vision
         let pid = target, at = nowMs()
         if let no = fenced(c) { return .fail(no) }
         switch c {
-        case .open, .window, .look, .screen, .wait, .waitText, .say, .ask, .done, .ignore, .menus, .clear, .show, .see, .grid, .keep, .memo, .shape, .reflex, .unreflex, .think, .js, .plan, .tick, .note, .resume, .remember, .forget, .interrupt: break
+        case .open, .window, .look, .screen, .wait, .waitText, .say, .ask, .done, .ignore, .menus, .waitUser, .clear, .letters, .ink, .sheet(.screen, _), .sheet(nil, _), .show, .see, .grid, .keep, .memo, .shape, .reflex, .unreflex, .think, .js, .plan, .tick, .note, .resume, .remember, .forget, .interrupt: break
         default:
             if pid == 0 { return .fail("还没有目标应用，先 open") }
             if s.pid != pid { return .fail("目标已经换了，先 look") }
@@ -1616,7 +1711,8 @@ import Vision
             if verdict == .ok, el == nil, label.isEmpty, mission == nil || Safety.isChat(appName()), let w = Safety.risk(in: goalNow + "\n" + (job?.goal ?? "")) { verdict = .confirm("点击画面上圈出的位置（你的要求涉及「\(w)」）") }
             if verdict == .ok, label.isEmpty, role != "text", Safety.isMoney(appName()) { verdict = .confirm("点击\(appName())里圈出的位置（看不出它是什么按钮）") }
             if verdict != .ok, el == nil { ui?.cursor(to: pt, label: label.clipped(14), tap: false) }
-            if let stop = await approve(verdict, e) { return stop }
+            pressing = el; let stop = await approve(verdict, e); pressing = nil
+            if let stop { return stop }
             set("点击\(label.isEmpty ? "" : "「\(label.clipped(14))」")", .acting)
             ui?.cursor(to: pt, label: label.clipped(14), tap: true)
             var how = "点击"
@@ -1624,7 +1720,8 @@ import Vision
             // A link says where it leads. The page it is on stays in view until the next one is there, and would be taken for it.
             let from = mission == nil && !right && Safety.isBrowser(appName()) ? await address(pid) : nil
             let leads = el.flatMap { $0.role == "link" ? AX.attr($0.ref, "AXURL") as? URL : nil }.map { u in ["http", "https"].contains(u.scheme ?? "") && from.map { !Self.same(u, $0) } ?? true } ?? false
-            if let el, !right, n <= 1 || el.role == "button" { pressed = await press(el, n) }
+            // A press through accessibility knows nothing of the keys held down meanwhile.
+            if let el, !right, Input.mods.isEmpty, n <= 1 || el.role == "button" { pressed = await press(el, n) }
             if !pressed { how = "坐标点击"; await hand {
                 guard let t = prey else { await Input.click(pt, pid: pid, window: s.windowID, count: n, right: right); return }
                 let plain = pt; chased += 1
@@ -1812,6 +1909,8 @@ import Vision
                 try? await Task.sleep(for: .milliseconds(180))
             }
             return .stop("等了 10 秒，「\(t)」没有出现")
+        case .waitUser:
+            return await untilTouched(e)
         case .zoom(let z):
             zooms += 1
             if zooms > 3 { return .fail("已经放大三次了。还看不清就如实告诉用户，不要再放大") }
@@ -1920,6 +2019,8 @@ import Vision
             Trace.shared.log("unreflex", ["left": nerves.count]); return .ok(n == nil ? "反射都删了" : "「\(n!)」删了")
         case .with(let m, let inner):
             guard let f = Input.flags(m) else { return .fail("不认识的修饰键") }
+            // One more row to those already chosen: said to the list itself, which works wherever its window is.
+            if f == .maskCommand, case .click(let p, 1, false) = inner, case .spot(_, let el?) = await locate(p, s, crop), el.role == "row", await Task.detached(operation: { AX.also(el.ref) }).value { set("加选「\(el.name.clipped(14))」", .acting); return .ok("加选上了") }
             var r = Outcome.fail("没有执行")
             await Input.focusQuietly(pid, s.windowID)
             await Input.holding(f, pid: pid) { r = await perform(inner, s, crop, e) }
@@ -1989,6 +2090,8 @@ import Vision
             if Rut.on, fronts >= 1, fronts >= 2 || !LiveView.covered(s.windowID) { return .ok("刚才已经切过。在后台一样能点，点不动不是因为这个") }
             fronts += 1; frontedAt = nowMs()
             guard let app = NSRunningApplication(processIdentifier: pid) else { return .fail("应用已经退出") }
+            // The hidden test copy never puts anything in front of the person.
+            if Prefs.headless, !Prefs.bringFront { return .stop("已切到前台") }
             // A system alert is not where the person was working.
             let now = NSWorkspace.shared.frontmostApplication, before = now?.activationPolicy == .regular ? now : Input.lastUsed(not: pid)
             if let w = s.window { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
@@ -2012,7 +2115,7 @@ import Vision
             guard let w = s.window else { return .fail("没有窗口") }
             let pid = s.pid, all = await Task.detached(priority: .userInitiated) { AX.entries(AX.snapshot(pid: pid, preferred: w, limit: 3000, budgetMs: 1500, whole: true).lines) }.value
             let again = pageText == all
-            pageText = all
+            pageText = all; witness(all.joined(separator: "\n"))
             var parts: [String] = [], cur = ""
             for l in all { if cur.count + l.count > 6000 { parts.append(cur); cur = "" }; cur += l.clipped(400) + "\n" }
             if !cur.isEmpty { parts.append(cur) }
@@ -2023,9 +2126,43 @@ import Vision
         case .point(let p, let t):
             let pt: CGPoint, el: Elem?
             switch await locate(p, s, crop) { case .none(let why): return .fail(why); case .spot(let a, let b): (pt, el) = (a, b) }
-            ui?.mark(el.map { $0.frame.insetBy(dx: -4, dy: -4) } ?? CGRect(x: pt.x - 28, y: pt.y - 28, width: 56, height: 56), t)
+            await unveil(s); ui?.ink.page = (seenShot?.look ?? small()).map { ($0, crop) }; ui?.ink.taken = seenShot?.at ?? 0
+            var k = tie(s, crop); if let el { k?.item = el.ref; k?.at = el.frame }
+            ui?.ink.mark(el?.frame ?? CGRect(x: pt.x - 26, y: pt.y - 26, width: 52, height: 52), t, tie: k)
             return .ok("已标出")
-        case .clear: ui?.clearMarks(); return .ok("")
+        case .sheet(let kind, let part):
+            set("在画", .acting); drawn = ui?.ink.made ?? 0
+            if kind == nil, ui?.ink.more() == true { return .ok("") }
+            if kind == nil, ui?.ink.empty != false { return .fail("屏幕上现在没有画，用 ```svg screen 或 ```svg 开始") }
+            let kind = kind ?? .over
+            if kind != .screen, crop.width < 1 { return .fail("现在没有截图可以盖着画，用 ```svg screen 画在屏幕正中") }
+            if kind != .screen { await unveil(s); ui?.ink.page = (seenShot?.look ?? small()).map { ($0, crop) }; ui?.ink.taken = seenShot?.at ?? 0 }
+            ui?.ink.open(kind, part, crop: crop, tie: tie(s, crop)); return .ok("")
+        case .ink(let x):
+            if x.isEmpty { ui?.ink.finish(); return .ok("画上了 \((ui?.ink.made ?? 0) - drawn) 笔") }
+            if x.lowercased().hasPrefix("<mark"), let a = Svg.read(x)?.a {
+                guard let from = a["from"] ?? a["text"], !from.isEmpty else { return .ok("这一笔没画上：mark 要写 from，就是那句话开头的几个字") }
+                guard let l = await phrase(from, a["to"] ?? "", crop), live(e) else { return .ok("这一笔没画上：画面里没认出「\(from.clipped(16))」，照画面上的字写，或者换几个字") }
+                ui?.ink.near = s.elems; ui?.ink.underline(l, a); return .ok("")
+            }
+            var x = x
+            if x.lowercased().hasPrefix("<chart") || x.lowercased().hasPrefix("<table") {
+                // What it has read, been told and noted down in this conversation, but not what it wrote itself.
+                let lost = Source.unseen(x, had: witnessed.union(Source.keys(said + "\n" + (job?.board ?? "") + "\n" + diary.map(\.did).joined(separator: "\n"))))
+                if !lost.isEmpty {
+                    Trace.shared.log("unsourced", ["n": lost.count, "again": warned])
+                    if !warned { warned = true; return .fail("没有画：\(lost.prefix(5).joined(separator: "、")) 这些数字，你看过的页面和用户的话里都没有出现过，是凭记忆写的，多半过时或不对。先打开网页查到，note 下来再画。真是你按看到的数算出来的，就原样再写一次") }
+                    // Written again without having looked: shown, but not as if it were known.
+                    if let i = x.firstIndex(of: ">"), x.lowercased().hasPrefix("<chart") { let t = Svg.read(x)?.a["title"] ?? ""; var head = String(x[..<i]); if t.isEmpty { head += " title=\"（数字没有核实）\"" } else { head = head.replacingOccurrences(of: t, with: t + "（数字没有核实）") }; x = head + x[i...] }
+                }
+            }
+            if let why = ui?.ink.draw(x, items: s.elems) { return .ok("这一笔没画上：\(why)") }
+            return .ok("")
+        case .clear(let n):
+            if n.isEmpty { ui?.ink.wipe(nil); return .ok("") }
+            let none = n.filter { (ui?.ink.wipe($0) ?? 0) == 0 }
+            return .ok(none.isEmpty ? "擦掉了" : "没有叫「\(none.joined(separator: "」「"))」的，画着的有：\(ui?.ink.said ?? "")")
+        case .letters(let v): Prefs.letters = v; return .ok("以后都按这个大小显示")
         case .say(let t): spoke = true; reply(t); ui?.agent(say: t, more: false); return .ok("")
         case .show(let l):
             spoke = true; shown = l; reply(l.joined(separator: "；"))
@@ -2058,6 +2195,71 @@ import Vision
             for k in 1...cols { tag("列\(k)", x0 + (x1 - x0) * (Double(k) - 0.5) / Double(cols), y0 - 9) }
         }
         return c.makeImage().flatMap { LiveView.jpeg(CIImage(cgImage: $0)) } ?? jpeg
+    }
+
+    /// The person is to do the next step: nothing is asked of the model until they have.
+    private(set) var yours = false
+    #if DEV
+    /// Tests have no hand to move a mouse with.
+    static var touched = false
+    #endif
+    private func untilTouched(_ e: Int) async -> Outcome {
+        let pid = target, t = nowMs(), view = self.view
+        func title() async -> String { await Task.detached { AX.mainWindow(pid).map { w in "\(AX.windowID(w))|" + AX.str(w, kAXTitleAttribute) + "|" + ((AX.page(w).flatMap { AX.attr($0.area, "AXURL") as? URL })?.absoluteString ?? "") } ?? "" }.value }
+        func mark() async -> Int { await Task.detached { AX.snapshot(pid: pid, limit: 400, budgetMs: 220).signature }.value }
+        yours = true; defer { yours = false }
+        set("你来点，点完我接着说", .waiting)
+        var was = await title(); let sign = await mark(); var from = nowMs(), stray = 0
+        #if DEV
+        Self.touched = false
+        #endif
+        while live(e), inbox.isEmpty, nowMs() - t < 240_000 {
+            try? await Task.sleep(for: .milliseconds(140))
+            var hand = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && Input.idleHard() * 1000 < nowMs() - from
+            #if DEV
+            if Self.touched { Self.touched = false; hand = true }
+            #endif
+            if !hand {
+                let now = await title(); if now == was { continue }
+                // A page may give its new address late. Where nothing has moved on the screen, nobody has done anything.
+                try? await Task.sleep(for: .milliseconds(260)); if view.lastChange < from { was = now; continue }
+            }
+            // Still typing, or still loading.
+            while live(e), inbox.isEmpty, Input.typing() < 1.3 { try? await Task.sleep(for: .milliseconds(100)) }
+            _ = await view.settle(since: from, quiet: 160, cap: 1800)
+            guard live(e) else { return .fail("已停止") }
+            let now = await title(), after = await mark(); if now == was, view.lastChange < from, after == sign { stray += 1; from = nowMs(); if stray < 2 { continue } }
+            ui?.ink.lift(); Trace.shared.log("touched", ["sec": Int((nowMs() - t) / 1000), "stray": stray])
+            return .stop(stray >= 2 ? "他点了两次，画面都没有变，多半没点对地方。看新画面，重新圈清楚" : "他动手了，这是动完之后的画面，刚才的标注已经擦掉。先看他点对没有：对了就教下一步，全部做完就 done，点错了就告诉他怎么回去")
+        }
+        guard live(e) else { return .fail("已停止") }
+        if !inbox.isEmpty { return .stop("他说话了，先听他的") }
+        return .stop("等了 4 分钟他还没动。写 done，说清楚教到了哪一步、下一步点哪里，标注留着")
+    }
+    private func tieNow() -> Ink.Tie? {
+        guard let w = targetWindow ?? AX.mainWindow(target) else { return nil }
+        return Ink.Tie(pid: target, window: w, id: AX.windowID(w), from: AX.rect(w), url: AX.page(w).flatMap { AX.attr($0.area, "AXURL") as? URL })
+    }
+    private var drawn = 0
+    /// Told once in this task that the figures of a chart come from nowhere.
+    private var warned = false
+    /// Every number read off a page since Dive was opened, by its digits alone. Pages themselves are let go.
+    private var witnessed: Set<String> = []
+    private func witness(_ s: String) { if witnessed.count > 60_000 { witnessed = [] }; witnessed.formUnion(Source.keys(s)) }
+    /// The person's own words so far, for telling where a figure came from.
+    private var said = ""
+    /// What is pointed out has to be in view: a mark on a window behind others helps nobody.
+    private func unveil(_ s: Snapshot) async {
+        guard Prefs.bringFront, let w = s.window, s.windowID != 0, let app = NSRunningApplication(processIdentifier: s.pid), LiveView.shown(s.windowID) < 0.97 else { return }
+        AXUIElementPerformAction(w, kAXRaiseAction as CFString); app.activate()
+        try? await Task.sleep(for: .milliseconds(250))
+    }
+    /// The window a drawing belongs to; none when the picture was of the whole screen.
+    private func tie(_ s: Snapshot, _ crop: CGRect) -> Ink.Tie? {
+        guard let w = s.window, s.pid == target else { return nil }
+        let r = AX.rect(w)
+        if r.width < 1 || LiveView.displays().contains(crop) && crop.width * crop.height > r.width * r.height * 1.15 { return nil }
+        return Ink.Tie(pid: s.pid, window: w, id: s.windowID, from: r, url: AX.page(w).flatMap { AX.attr($0.area, "AXURL") as? URL })
     }
 
     /// Names whatever sits at a coordinate, so unlabeled and drawn buttons still reach the gate.
@@ -2354,6 +2556,10 @@ import Vision
 
     private var held: Seen?
     /// `reuse` keeps the element numbers of the previous observation, the way a model turn does.
+    #if DEV
+    /// Tests only: what the next request would carry, starting from nothing but the window that was given.
+    func sees() async -> Seen { target = 0; targetWindow = nil; windowsTold = ""; if let f = front() { target = f }; return await observe(image: true, desktop: false) }
+    #endif
     func look(_ name: String?, desktop: Bool) async -> Seen {
         // A named app that is not there is never swapped for whatever happens to be in front.
         if let name { guard let r = Apps.running(name) else { return Seen() }; target = r.processIdentifier; targetWindow = nil } else if !Prefs.headless, let f = front() { target = f } else if Prefs.headless { return Seen() }

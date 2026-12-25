@@ -84,6 +84,21 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         return false
     }
+    /// How much of a window can be seen, from 0 to 1.
+    static func shown(_ id: CGWindowID) -> Double {
+        let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var above: [CGRect] = []
+        for w in l {
+            guard let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b) else { continue }
+            if (w[kCGWindowNumber as String] as? CGWindowID) == id {
+                var n = 0
+                for i in 1..<14 { for j in 1..<14 { let p = CGPoint(x: f.minX + f.width * Double(i) / 14, y: f.minY + f.height * Double(j) / 14); if !above.contains(where: { $0.contains(p) }) { n += 1 } } }
+                return Double(n) / 169
+            }
+            if (w[kCGWindowOwnerPID as String] as? pid_t) != getpid(), ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0.95, ((w[kCGWindowLayer as String] as? Int) ?? 0) == 0 { above.append(f) }
+        }
+        return 0
+    }
     static func area(pid: pid_t, window w: AXUIElement) -> (crop: CGRect, solo: CGWindowID) {
         let id = AX.windowID(w), f = AX.rect(w)
         if !visible(id) { return (f, id) }

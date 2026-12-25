@@ -100,7 +100,7 @@ def say(line, cap):
         if st["confirm"]: call({"op": "deny"})
         idle = 0 if st["busy"] else idle + 1
         if time.time() - t > cap: late = True; call({"op": "stop"}); break
-    rows = [json.loads(x) for x in open(T, "rb").read()[at:].decode(errors="ignore").splitlines()]; end = [r["t"] for r in rows if r["k"] in ("done", "stop", "cmd")]
+    rows = [json.loads(x) for x in open(T, "rb").read()[at:].decode(errors="ignore").splitlines() if x[:1] == "{" and x[-1:] == "}"]; end = [r["t"] for r in rows if r["k"] in ("done", "stop", "cmd")]
     b, g = [r for r in rows if r["k"] == "bill"], [r for r in rows if r["k"] == "gen"]
     return dict(sec=max(0, end[-1] / 1000 - t0) if end else 0, said=" ".join(str(x) for x in st["said"][had:] + [st["summary"] if g else ""]), cmds=[r["line"] for r in rows if r["k"] == "cmd"], bad=sum(r["r"].startswith("fail") for r in rows if r["k"] == "cmd"),
                 n=len(b), inn=sum(r["in"] for r in b if r["why"] == "command") / max(1, sum(r["why"] == "command" for r in b)), ttft=sum(r["ttft"] for r in g) / max(1, len(g)), late=late)

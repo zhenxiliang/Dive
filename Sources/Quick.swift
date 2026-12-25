@@ -15,6 +15,9 @@ enum Quick {
         }
         return t
     }
+    /// Only while something drawn is on show: elsewhere "清屏" means something else.
+    static func wipes(_ raw: String) -> Bool { let l = raw.split { "，。；！,;!".contains($0) }.map { strip(String($0)) }.filter { !$0.isEmpty }; return !l.isEmpty && l.allSatisfy(wipe) }
+    private static func wipe(_ s: String) -> Bool { s.folded.range(of: "^(把)?(屏幕上的|你?画的|这些|它们?|图|画|都|全部?|东西)*(清屏|擦|擦掉|擦了|擦除|擦干净|清掉|清除|去掉|收起来|(不用|别|不要|停止)(再|继续)?(画|绘制))(了|吧)?$", options: .regularExpression) != nil }
     /// "再来一点" soon after a scroll means the same again.
     static func again(_ raw: String, _ last: (dx: Int, dy: Int, at: Double)) -> [Command]? {
         guard last.at > 0, nowMs() - last.at < 20_000 else { return nil }

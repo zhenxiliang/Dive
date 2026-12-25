@@ -17,6 +17,9 @@ import SwiftUI
     /// Heard, but not taken for a request.
     @Published var offer: String?
     var insist: () -> Void = {}
+    /// Something Dive drew is on the screen.
+    @Published var inked = false
+    var wipe: () -> Void = {}
     var toggleMic: () -> Void = {}
     var send: (String) -> Void = { _ in }
     var stop: () -> Void = {}
@@ -94,6 +97,7 @@ struct HUDView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if m.offer != nil, m.heard.isEmpty, m.task.isEmpty, !m.typing { Button("做这个") { m.insist() }.buttonStyle(Pill(fill: accent, text: .black)) }
+                if m.inked { IconButton(name: "eraser.fill", help: "擦掉屏幕上画的", color: accent) { m.wipe() } }
                 IconButton(name: m.typing ? "xmark" : "keyboard", help: m.typing ? "收起输入框" : "打字") { m.typing.toggle(); m.focus(); m.resize() }
                 if m.phase != .idle { IconButton(name: "stop.fill", help: "停止（连按两次 Esc）", color: .red) { m.stop() } }
                 IconButton(name: "gearshape", help: "设置") { m.settings() }
@@ -220,18 +224,13 @@ final class FirstClickView<V: View>: NSHostingView<V> {
     }
 }
 
-/// Click-through overlay with Dive's own pointer and markings, one per display.
+/// Click-through overlay with Dive's own pointer, one per display.
 @MainActor final class Overlay {
     final class Canvas: NSView {
-        var pos: CGPoint?, label = "", tap: Double = 0, marks: [(CGRect, String)] = []
+        var pos: CGPoint?, label = "", tap: Double = 0
         override var isFlipped: Bool { true }
         override func draw(_ r: NSRect) {
             let teal = NSColor(srgbRed: 0.2, green: 0.83, blue: 0.74, alpha: 1)
-            for (f, t) in marks {
-                let p = NSBezierPath(roundedRect: f, xRadius: 9, yRadius: 9)
-                teal.withAlphaComponent(0.14).setFill(); p.fill(); teal.setStroke(); p.lineWidth = 3; p.stroke()
-                if !t.isEmpty { tag(t, CGPoint(x: f.minX, y: f.maxY + 7), teal) }
-            }
             guard let c = pos else { return }
             let age = (nowMs() - tap) / 420
             if age >= 0 && age < 1 {
@@ -308,14 +307,9 @@ final class FirstClickView<V: View>: NSHostingView<V> {
             let inside = f.contains(at)
             c.pos = inside ? CGPoint(x: at.x - f.minX, y: at.y - f.minY) : nil
             c.label = label
-            if inside || !c.marks.isEmpty { p.orderFrontRegardless() }
+            if inside { p.orderFrontRegardless() }
             c.needsDisplay = true
         }
     }
-    func hide() { for (p, c, _) in panes { c.pos = nil; c.needsDisplay = true; if c.marks.isEmpty { p.orderOut(nil) } } }
-    func mark(_ r: CGRect, _ t: String) {
-        if Prefs.headless { return }
-        for (p, c, f) in panes where f.intersects(r) { c.marks.append((r.offsetBy(dx: -f.minX, dy: -f.minY), t)); c.needsDisplay = true; p.orderFrontRegardless() }
-    }
-    func clear() { for (p, c, _) in panes { c.marks = []; c.needsDisplay = true; if c.pos == nil { p.orderOut(nil) } } }
+    func hide() { for (p, c, _) in panes { c.pos = nil; c.needsDisplay = true; p.orderOut(nil) } }
 }

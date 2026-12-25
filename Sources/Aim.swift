@@ -37,9 +37,11 @@ import Foundation
 
     /// What can be told from the words alone. Anything else is weighed by the model with the situation in view.
     /// Only the opening clause counts: "我跟他说，打开那个文件" is about somebody else.
+    /// Something Dive drew is on the screen, so "擦掉" can only mean that.
+    nonisolated(unsafe) static var drawn = false
     nonisolated static func rule(_ raw: String, busy: Bool = false) -> Kind {
         let s = Talk.clean(raw), f = s.folded
-        if called(raw) || Job.wantsResume(s) { return .task }
+        if called(raw) || Job.wantsResume(s) || drawn && Quick.wipes(s) { return .task }
         let parts = s.split(whereSeparator: { "，。；！？,;!?".contains($0) }).map { String($0).trimmingCharacters(in: .whitespaces) }
         if let first = parts.first(where: { $0.folded.count > 2 }) ?? parts.first {
             var t = first, wanted = false, moved = true
@@ -72,7 +74,7 @@ import Foundation
         let run = Task { () -> Bool in
             let g = try? await Brain.shared.stream([Msg(role: "system", text: alone ? follow : fact.isEmpty ? Brain.aim : rival), Msg(role: "user", text: ask)], think: false, why: .weigh) { _ in }
             Trace.shared.log("aim", ["ms": Int(nowMs() - now), "a": g?.text.clipped(20) ?? "没有回答", "len": s.count, "beside": !fact.isEmpty])
-            let a = g?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", on = a.hasPrefix("接"), yes = on || a.hasPrefix("做")
+            let a = g?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", on = a.hasPrefix("接"), yes = on || a.hasPrefix("做") || a.hasPrefix("等") && Self.whole(s)
             if alone {
                 var which = yes ? Self.picks(a).filter { $0 < past.count } : []
                 // "跟妈妈说" and then the words themselves: they are for her, not for whoever was written to before.
@@ -80,12 +82,17 @@ import Foundation
                 carried[s.folded] = which.isEmpty ? nil : which.sorted().map { past[$0].s }
                 viewed[s.folded] = past.map(\.at)
                 if on { onward.insert(s.folded) } else { onward.remove(s.folded) }
-                if a.hasPrefix("等") { waits.insert(s.folded) } else { waits.remove(s.folded) }
+                if a.hasPrefix("等"), !yes { waits.insert(s.folded) } else { waits.remove(s.folded) }
             }
             return yes
         }
         asked = (key, run)
         return run
+    }
+    /// Says both who it is for and what: there is nothing left to wait for.
+    nonisolated static func whole(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: CharacterSet(charactersIn: " 。，、！？!?.,"))
+        return Safety.meansToSend(t) && !Safety.opensMessage(t) && !Talk.isDangling(t) && t.range(of: "(说|讲|告诉|通知|回复|转告|：|:).{4,}$", options: .regularExpression) != nil
     }
     /// Letters, because the list is full of numbers already: how long ago each was said.
     private nonisolated static let tags = Array("ABCDEFGH")

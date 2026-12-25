@@ -197,6 +197,12 @@ enum Prefs {
         get { headless ? 5 : d.object(forKey: "taskLimit") as? Double ?? 2 }
         set { if !headless { d.set(newValue, forKey: "taskLimit") } }
     }
+    /// How large Dive's own words are: 1 is as designed.
+    nonisolated(unsafe) private static var testLetters = 1.0
+    static var letters: Double {
+        get { headless ? testLetters : min(3, max(0.8, d.object(forKey: "letters") as? Double ?? 1)) }
+        set { if headless { testLetters = newValue } else { d.set(newValue, forKey: "letters") } }
+    }
     static var showCursor: Bool {
         get { !headless && (d.object(forKey: "showCursor") as? Bool ?? true) }
         set { d.set(newValue, forKey: "showCursor") }

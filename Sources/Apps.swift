@@ -106,12 +106,13 @@ enum Apps {
         return NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
     }
     /// What is open: one entry per window in sight, then those on other desktops or minimised.
-    static func windows() -> [String] {
+    /// `only`: for tests, which name no window but their own.
+    static func windows(only: Set<pid_t>? = nil) -> [String] {
         guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
         let screens = LiveView.displays()
         var out: [String] = [], away: [String] = []
         for w in list where ((w[kCGWindowLayer as String] as? Int) ?? 1) == 0 {
-            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(), let owner = w[kCGWindowOwnerName as String] as? String,
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(), only?.contains(pid) != false, let owner = w[kCGWindowOwnerName as String] as? String,
                   let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b), f.width > 120, f.height > 80 else { continue }
             let app = NSRunningApplication(processIdentifier: pid)
             guard !Prefs.isHidden(app) else { continue }

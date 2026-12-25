@@ -26,6 +26,8 @@ enum Command: Equatable {
     case menus(String?)
     case wait(Int)
     case waitText(String)
+    /// Until the person has done the step shown to them.
+    case waitUser
     case look(desktop: Bool)
     case screen(Int)
     case find(String)
@@ -68,7 +70,12 @@ enum Command: Equatable {
     case grab(Place)
     case letGo(Place?)
     case point(Place, String)
-    case clear
+    /// A sheet on the screen itself: over the picture, on part of it, or one of its own in the middle. Then its strokes, one by one.
+    case sheet(Ink.Kind?, [Double]?)
+    case ink(String)
+    case clear([String])
+    /// How large Dive's own words are.
+    case letters(Double)
     case say(String)
     case show([String])
     case ask(String)
@@ -81,7 +88,7 @@ enum Command: Equatable {
         switch self {
         case .click(let p, _, let right): switch p { case .elem, .text, .beside: return !right; default: return false }
         case .key(let k): return k.allSatisfy { ["tab", "esc", "escape", "up", "down", "left", "right", "pageup", "pagedown", "home", "end"].contains($0.lowercased()) }
-        case .set, .pick, .scroll, .find, .read, .front, .zoom, .place, .wait, .waitText, .see, .plan, .tick, .note, .memo, .resume, .grid, .point, .clear: return true
+        case .set, .pick, .scroll, .find, .read, .front, .zoom, .place, .wait, .waitText, .see, .plan, .tick, .note, .memo, .resume, .grid, .point, .sheet, .ink, .clear, .letters: return true
         case .type(let t): return !t.contains("\n")
         default: return false
         }
@@ -97,6 +104,7 @@ enum Command: Equatable {
         default: return false
         }
     }
+    var inky: Bool { switch self { case .sheet, .ink: return true; default: return false } }
     var ends: Bool { switch self { case .ask, .done, .ignore: return true; default: return false } }
     /// May run at a pause, before it is certain that the sentence is over.
     var early: Bool { switch self { case .open, .window, .look, .screen, .menus: return true; default: return false } }
@@ -126,10 +134,12 @@ enum Parser {
         guard space == .milli, size.height <= 1000, size.width > 1000, xy.count >= 2 else { return false }
         return stride(from: 0, to: xy.count, by: 2).contains { xy[$0] > 1000 && xy[$0] <= size.width + 2 }
     }
-    static let verbs: Set<String> = ["click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "menus", "wait", "look", "find", "read", "zoom", "drag", "slide", "point", "clear", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "resume", "remember", "forget", "ignore", "shape", "reflex", "middle", "long", "move", "down", "up", "think", "js"]
+    static let verbs: Set<String> = ["click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "menus", "wait", "look", "find", "read", "zoom", "drag", "slide", "point", "sheet", "ink", "size", "clear", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "resume", "remember", "forget", "ignore", "shape", "reflex", "middle", "long", "move", "down", "up", "think", "js"]
     static func parse(_ raw: String, lenient: Bool = false) -> ParseResult {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("//") || s.hasPrefix("<") { return .blank }
+        // An element is kept as it was written, quotes and all.
+        if s.hasPrefix("ink <") { return .command(.ink(String(s.dropFirst(4)))) }
         s = s.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
         while let c = s.first, "`-*•> ".contains(c) { s.removeFirst() }
         if let m = s.range(of: #"^\d+[\.\)、]\s*"#, options: .regularExpression) { s.removeSubrange(m) }
@@ -257,6 +267,7 @@ enum Parser {
         case "menus": return .command(.menus(a.first?.text))
         case "wait", "sleep":
             guard let f = a.first else { return .command(.wait(500)) }
+            if !f.quoted, ["user", "me", "person", "用户", "主人"].contains(f.text.lowercased()) { return .command(.waitUser) }
             if let n = Double(f.text), !f.quoted { return .command(.wait(max(50, min(10_000, Int(n < 20 ? n * 1000 : n))))) }
             return .command(.waitText(a.last!.text))
         case "read": return .command(.read(max(1, a.compactMap { Int($0.text) }.first ?? 1)))
@@ -318,7 +329,17 @@ enum Parser {
             if a.first?.text.lowercased() == "mouse" { if verb == "down" { guard let (p, _) = place(1) else { return bad() }; return .command(.grab(p)) }; return .command(.letGo(place(1)?.0)) }
             let k = a.map(\.text); guard k.count <= 6, k.allSatisfy({ Input.known($0) }), verb == "up" || !k.isEmpty else { return bad() }
             return .command(verb == "down" ? .press(k) : .release(k))
-        case "clear": return .command(.clear)
+        case "clear", "erase", "wipe": let n = a.map(\.text).filter { !$0.isEmpty }; return .command(.clear(n.contains { x in ["all", "全部", "所有"].contains { x.lowercased().hasPrefix($0) } } ? [] : n))
+        case "sheet":
+            if a.first?.text == "end" { return .command(.ink("")) }
+            let v = a.compactMap { num($0.text) }, own = a.contains { ["screen", "屏幕"].contains($0.text.lowercased()) }
+            if a.contains(where: { ["add", "more", "接着"].contains($0.text.lowercased()) }) { return .command(.sheet(nil, nil)) }
+            if v.isEmpty { return .command(.sheet(own ? .screen : .over, nil)) }
+            guard v.count == 4 else { return .bad("svg 后面要么不写，要么写 screen 或 add，要么写 左 上 宽 高 四个数") }
+            if slip(v) { return .bad(pixels) }
+            guard v.allSatisfy(ok), v[2] >= 5, v[3] >= 5 else { return .bad("svg 后面是 左 上 宽 高，都在 0 到 1000 之间") }
+            return .command(.sheet(own ? .screen : .part, [v[0], v[1], min(v[2], 1000 - v[0]), min(v[3], 1000 - v[1])]))
+        case "size": guard let v = a.first.flatMap({ num($0.text.replacingOccurrences(of: "x", with: "")) }), v > 0 else { return bad() }; return .command(.letters(min(3, max(0.8, v))))
         case "say", "answer": return a.isEmpty ? .blank : .command(.say(a.map(\.text).joined(separator: " ")))
         case "show":
             // Title first, then one entry per quoted string; a single string may carry its own line breaks.
@@ -362,6 +383,8 @@ enum Parser {
 /// What it means is clear, so it is put back into plain commands instead of costing a round.
 struct Markup {
     private var verb: String?, args: [String] = [], value: String?, code: [String]?, head = "", loose = ""
+    /// Inside a drawing: what has been written of the element not yet complete.
+    private var sketch: String?
     private static let tag = try! NSRegularExpression(pattern: #"<(/?)\s*(?:[｜|]+\s*DSML\s*[｜|]+\s*)?(function_calls|tool_calls|calls|invoke|parameter)\b([^>]*)>"#)
     private static let title = try! NSRegularExpression(pattern: #"name\s*=\s*"([^"<]*)"#)
 
@@ -369,6 +392,10 @@ struct Markup {
         // A block of code is one command, however many lines it takes.
         let bare = line.trimmingCharacters(in: .whitespaces).lowercased()
         if code != nil { if bare.hasPrefix("```") { return closeCode() }; code!.append(line); return [] }
+        if sketch != nil { return strokes(line) }
+        if bare.hasPrefix("```svg") { sketch = ""; return ["sheet " + line.trimmingCharacters(in: .whitespaces).dropFirst(6).trimmingCharacters(in: .whitespaces)] }
+        // A drawing with a paper of its own, though nobody said where to: not one laid over the picture.
+        if bare.hasPrefix("<svg") { sketch = ""; return [bare.contains("viewbox") && !bare.contains("0 0 1000 1000") ? "sheet screen" : "sheet"] + strokes(line) }
         if bare == "```js" || bare == "```javascript" || bare == "js ```js" { code = []; head = ""; return [] }
         // With a name and a condition it is a reflex: run each time the condition holds.
         if bare.hasPrefix("```js ") || bare.hasPrefix("```javascript ") { let l = line.trimmingCharacters(in: .whitespaces); head = String(l[l.index(after: l.firstIndex(of: " ")!)...]).trimmingCharacters(in: .whitespaces); if head.lowercased().hasPrefix("reflex ") { head = String(head.dropFirst(7)) }; code = []; return [] }
@@ -393,8 +420,35 @@ struct Markup {
         if verb == nil, let v = value, !v.trimmingCharacters(in: .whitespaces).isEmpty { out += v.split(whereSeparator: \.isNewline).map(String.init); value = "" } else if value != nil { value! += "\n" }
         return out
     }
+    /// Hands over every element that is complete; the rest waits for its other half.
+    private mutating func strokes(_ line: String) -> [String] {
+        let bare = line.trimmingCharacters(in: .whitespaces)
+        if bare.hasPrefix("```") { let l = whole(true); sketch = nil; return l + ["sheet end"] }
+        // A command among the elements, or after an end that was forgotten: carried out, and the sheet stays open.
+        if sketch!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !bare.isEmpty, !bare.hasPrefix("<"), let v = bare.split(separator: " ").first, Parser.verbs.contains(String(v)) { return [line] }
+        sketch! += line + "\n"
+        return whole(false)
+    }
+    private mutating func whole(_ last: Bool) -> [String] {
+        var out: [String] = []
+        scan: while let a = sketch!.firstIndex(of: "<") {
+            let rest = sketch![a...]
+            if rest.hasPrefix("<!--") { guard let e = rest.range(of: "-->") else { break }; sketch = String(rest[e.upperBound...]); continue }
+            var q: Character?, end: String.Index?, i = rest.startIndex
+            while i < rest.endIndex { let c = rest[i]; if let k = q { if c == k { q = nil } } else if c == "\"" || c == "'" { q = c } else if c == ">" { end = i; break }; i = rest.index(after: i) }
+            guard var e = end else { break }
+            // Words and tables come with what is inside them.
+            for t in ["text", "table", "chart"] where rest.lowercased().hasPrefix("<" + t) && !rest[...e].hasSuffix("/>") { guard let z = rest.range(of: "</\(t)>", options: .caseInsensitive) else { break scan }; e = rest.index(before: z.upperBound) }
+            // Said on the element instead of behind the fence.
+            if rest.lowercased().hasPrefix("<svg"), rest[...e].range(of: #"\sscreen[\s>/]"#, options: .regularExpression) != nil { out.append("sheet screen") }
+            out.append("ink " + (rest.lowercased().hasPrefix("<table") || rest.lowercased().hasPrefix("<chart") ? String(rest[...e]) : rest[...e].replacingOccurrences(of: "\n", with: " "))); sketch = String(rest[rest.index(after: e)...])
+        }
+        if last { sketch = "" }
+        return out
+    }
     /// A command as the model wrote it: code goes back into its block.
     static func plain(_ l: String) -> String {
+        if l.hasPrefix("ink <") { return String(l.dropFirst(4)) }; if l == "sheet end" { return "```" }; if l == "sheet" || l.hasPrefix("sheet ") { return "```svg" + l.dropFirst(5) }
         guard let r = l.range(of: #"(^|\sdo )js [A-Za-z0-9+/=]+$"#, options: .regularExpression), let d = Data(base64Encoded: String(l[r]).components(separatedBy: "js ").last ?? ""), let t = String(data: d, encoding: .utf8) else { return l }
         let head = l[..<r.lowerBound]; return "```js" + (head.isEmpty ? "" : " " + head.replacingOccurrences(of: "reflex ", with: "")) + "\n" + t + "\n```"
     }
@@ -405,6 +459,7 @@ struct Markup {
         return lines.isEmpty ? [] : [(head.isEmpty ? "" : "reflex " + head.replacingOccurrences(of: #"\s+do$"#, with: "", options: .regularExpression) + " do ") + "js " + Data(t.utf8).base64EncodedString()] }
     mutating func finish() -> [String] {
         if code != nil { return closeCode() }
+        if sketch != nil { let l = whole(true); sketch = nil; return l + ["sheet end"] }
         if let v = value { args.append(v) }
         // Written straight into the call, without saying it is a parameter.
         if args.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }), !loose.isEmpty { args = [loose] }; loose = ""

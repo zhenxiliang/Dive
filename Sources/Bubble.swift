@@ -9,7 +9,12 @@ import SwiftUI
     @Published var rows: [String] = []
     @Published var hover = false
     @Published var width: CGFloat = 0
-    var size: CGFloat { text.count > 60 ? 14 : 17 }
+    /// How large the person wants it. Read when something is shown, so that a change is seen the next time.
+    @Published var scale: CGFloat = 1
+    var size: CGFloat { (text.count > 60 ? 15 : 17) * scale }
+    /// More than fits on the screen: it scrolls.
+    @Published var tall = false
+    @Published var room: CGFloat = 400
     var close: () -> Void = {}
 }
 
@@ -29,11 +34,11 @@ struct BubbleView: View {
             .padding(.horizontal, 12).frame(width: max(m.width + 36, 96))
             Group {
                 if m.rows.isEmpty {
-                    Text(m.text).font(.system(size: m.size, weight: .medium)).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                    Text(m.text).font(.system(size: m.size, weight: .medium)).lineSpacing(4 * m.scale).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(m.rows[0]).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white.opacity(0.62)).fixedSize(horizontal: false, vertical: true)
-                        if m.rows.count > 14 { ScrollView { list }.frame(height: 400) } else { list }
+                    VStack(alignment: .leading, spacing: 9 * m.scale) {
+                        Text(m.rows[0]).font(.system(size: 14 * m.scale, weight: .semibold)).foregroundStyle(.white.opacity(0.62)).fixedSize(horizontal: false, vertical: true)
+                        if m.tall { ScrollView { list }.frame(height: m.room) } else { list }
                     }
                 }
             }
@@ -47,8 +52,8 @@ struct BubbleView: View {
         .onHover { m.hover = $0 }
     }
     private var list: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ForEach(Array(m.rows.dropFirst().enumerated()), id: \.offset) { _, r in Text(r).font(.system(size: 16, weight: .medium)).fixedSize(horizontal: false, vertical: true) }
+        VStack(alignment: .leading, spacing: 7 * m.scale) {
+            ForEach(Array(m.rows.dropFirst().enumerated()), id: \.offset) { _, r in Text(r).font(.system(size: 16 * m.scale, weight: .medium)).fixedSize(horizontal: false, vertical: true) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
     private func chip(_ n: String, _ help: String, _ act: @escaping () -> Void) -> some View {
@@ -95,8 +100,8 @@ struct BubbleView: View {
         guard !Prefs.headless || force else { return }
         hide?.cancel()
         if !panel.isVisible { origin = focus() }
-        m.rows = card; m.text = card.joined(separator: "\n"); m.asking = false
-        fit(card.dropFirst().map { ($0, 16.0) } + [(t, 14.0)])
+        m.scale = Prefs.letters; m.rows = card; m.text = card.joined(separator: "\n"); m.asking = false
+        fit(card.dropFirst().map { ($0, 16 * m.scale) } + [(t, 14 * m.scale)])
     }
     /// `more` keeps the bubble in place while the sentence is still being written.
     func show(_ s: String, asking: Bool = false, more: Bool = false) {
@@ -104,7 +109,7 @@ struct BubbleView: View {
         guard !t.isEmpty, !Prefs.headless else { return }
         hide?.cancel()
         if !panel.isVisible || (m.text != t && !t.hasPrefix(m.text)) { origin = focus() }
-        m.rows = []; m.text = t; m.asking = asking
+        m.scale = Prefs.letters; m.rows = []; m.text = t; m.asking = asking
         fit([(t, m.size)])
         if more { return }
         hide = Task { [weak self] in
@@ -116,10 +121,11 @@ struct BubbleView: View {
     }
     private func fit(_ lines: [(String, CGFloat)]) {
         let w = lines.map { NSAttributedString(string: $0.0, attributes: [.font: NSFont.systemFont(ofSize: $0.1, weight: .semibold)]).boundingRect(with: NSSize(width: 100_000, height: 100_000), options: .usesLineFragmentOrigin).width }.max() ?? 0
-        m.width = min(440, ceil(w) + 4)
-        host.layoutSubtreeIfNeeded()
-        let z = host.fittingSize
         let v = (NSScreen.screens.first { $0.frame.contains(origin) } ?? NSScreen.main)?.visibleFrame ?? .zero
+        m.width = min(440 * min(1.8, m.scale), v.width - 80, ceil(w) + 4); m.tall = false
+        host.layoutSubtreeIfNeeded()
+        if !m.rows.isEmpty, host.fittingSize.height > v.height * 0.72 { m.room = v.height * 0.72 - 90; m.tall = true; host.layoutSubtreeIfNeeded() }
+        let z = host.fittingSize
         let x = min(max(origin.x, v.minX + 8), v.maxX - z.width - 8), y = min(max(origin.y - z.height, v.minY + 8), v.maxY - z.height - 8)
         panel.setFrame(NSRect(x: x, y: y, width: z.width, height: z.height), display: true)
         panel.invalidateShadow()

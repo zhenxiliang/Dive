@@ -106,6 +106,7 @@ import UniformTypeIdentifiers
     @Published var front = Prefs.bringFront { didSet { Prefs.bringFront = front } }
     @Published var onlyMe = Prefs.onlyMe { didSet { Prefs.onlyMe = onlyMe } }
     @Published var betterEar = Prefs.betterEar { didSet { Prefs.betterEar = betterEar; if betterEar { Listener.shared.wake() } else { Listener.shared.stop() } } }
+    @Published var letters = Prefs.letters { didSet { if letters != oldValue { Prefs.letters = letters } } }
     @Published var cursor = Prefs.showCursor { didSet { Prefs.showCursor = cursor } }
     struct Row: Identifiable { let id: String, name: String, icon: NSImage }
     /// Every app on this Mac, the ones switched off first. The order is settled when the page opens, so nothing jumps under the pointer.
@@ -149,7 +150,7 @@ import UniformTypeIdentifiers
         mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         EarStore.shared.refresh()
         main.refresh(); other.refresh()
-        let s = Prefs.direct; if s != direct { direct = s }
+        let s = Prefs.direct; if s != direct { direct = s }; if Prefs.letters != letters { letters = Prefs.letters }
         let l = Hotwords.learned; if l != learned { learned = l }
         let h = Habits.all; if h != habits { habits = h }
     }
@@ -275,6 +276,14 @@ struct SettingsView: View {
                 Toggle(isOn: $m.atLogin) {
                     Text("登录时自动启动")
                     Text(m.loginNote.isEmpty ? "自动启动时只显示浮条，不打开麦克风。" : m.loginNote).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("显示") {
+                Picker(selection: $m.letters) {
+                    ForEach([(1, "标准"), (1.3, "大"), (1.6, "很大"), (2.2, "最大")] + ([1, 1.3, 1.6, 2.2].contains(m.letters) ? [] : [(m.letters, "\(Int(m.letters * 100))%")]), id: \.0) { v, n in Text(n).tag(v) }
+                } label: {
+                    Text("Dive 显示的字")
+                    Text("也可以直接说“字大一点”。").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section("操作") {
