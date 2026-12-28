@@ -8,7 +8,7 @@
 
 用说话或打字操作 Mac 的桌面助手。它看着屏幕上的窗口，自己决定下一步，自己动手，看到结果再继续，直到做完。
 
-![版本](https://img.shields.io/badge/版本-0.28-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
+![版本](https://img.shields.io/badge/版本-0.30-14897f) ![macOS](https://img.shields.io/badge/macOS-26%2B-14897f) ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-原生-14897f) ![Swift](https://img.shields.io/badge/Swift-5-14897f) ![许可](https://img.shields.io/badge/许可-MIT-14897f)
 
 </div>
 
@@ -75,9 +75,9 @@
 
 - 先列计划，逐步执行，随时记录查到的信息，并附上画面原文核对
 - 完成后由另一轮独立验收，不合格的自己补做
-- 被停止或程序退出后，可以从断开的地方继续
+- 可以同时记住多件未完成的事。重启后，直接说想接着做哪一件即可
 - 可以持续运行，直到指定的结果出现
-- 连着做很多件不同的事时，记得前面查到的结果，两小时内可以直接问
+- 做完后还能追问结果，也能回查之前看到的文字和做过的操作
 - 发现自己在原地打转会换办法；长时间没有进展会停下说明原因
 
 ### 更新
@@ -141,7 +141,7 @@
 | 听到的话 | 在本机识别；分不清是不是指令时，发送这一句和最近几句的文字，不带画面，一直有人说话时每 8 秒最多一次；此时若有别的应用也在录音，会附上应用名 |
 | 声音 | 不离开本机；为了识别，最近一分钟的声音只留在内存里 |
 | 声纹 | 只保存一组数字，不保存录音，可以删除 |
-| 做过的事 | 最近两小时的指令和结果只留在内存里，执行新任务时可能随指令发送，退出后清空 |
+| 做过的事 | 任务指令、计划、记录和结果在本机保留 30 天，画面文字和操作保留 7 天，总计最多 50 MB。任务记录不保存截图；需要时相关内容会发给所选模型。可在“设置 → 用量”清空 |
 | 习惯和词库 | 保存在本机；执行任务时，习惯和用得上的纠正会随指令发送 |
 | API Key | 保存在本机钥匙串，只交给同一签名的 Dive |
 | 检查更新 | 每天最多一次向 GitHub 查询最新版本号，不附带你的任何内容；可以在设置里关闭，点了更新才会下载 |
@@ -186,7 +186,7 @@ build/DiveCheck --headless --selftest
 
 | 路径 | 内容 |
 |---|---|
-| `Sources/Agent.swift`、`Job.swift` | 执行循环、长任务和断点续做 |
+| `Sources/Agent.swift`、`Matter.swift` | 执行循环、长任务和断点续做 |
 | `Sources/Brain.swift`、`Models.swift` | 模型请求与接入 |
 | `Sources/Voice.swift`、`Listener.swift` | 听写，管理和下载识别模型 |
 | `Sources/Hotwords.swift`、`Hearing.swift` | 个人词库，按读音纠正 |

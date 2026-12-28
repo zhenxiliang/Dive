@@ -44,7 +44,7 @@ enum SelfTest {
         eq("open \"QQ 音乐\"", .open("QQ 音乐"))
         eq("menu \"文件\" \"新建\"", .menu(["文件", "新建"]))
         eq("menu \"文件>新建\"", .menu(["文件", "新建"]))
-        eq("menus \"文件\"", .menus("文件"))
+        eq("menus \"文件\"", .menus(["文件"]))
         eq("wait until \"下载完成\" or \"失败\"", .waitUntil([.text("下载完成"), .text("失败")], every: 0, act: nil)); eq("wait until gone \"缺货\" every 5 key cmd+r", .waitUntil([.gone("缺货")], every: 20, act: "key cmd+r"))
         eq("wait until number 600 200 200 80 <= 5,000 or \"售罄\" every 60 do click \"刷新\"", .waitUntil([.number(CGRect(x: 600, y: 200, width: 200, height: 80), "<=", 5000), .text("售罄")], every: 60, act: "click \"刷新\""))
         eq("wait gone \"Out of stock\" every 60 key cmd+r", .waitUntil([.gone("Out of stock")], every: 60, act: "key cmd+r")); eq("wait \"完成\" or \"失败\"", .waitUntil([.text("完成"), .text("失败")], every: 0, act: nil))
@@ -354,7 +354,6 @@ enum SelfTest {
         t(Brain.system(Profile(id: "x", name: "甲", base: "", model: "m", space: .pixel)).contains("像素位置") && !Brain.system(Profile(id: "x", name: "甲", base: "", model: "m", space: .pixel)).contains("DeepSeek"), "说明按模型改写")
         func conf(_ v: Safety.Verdict) -> Bool { switch v { case .confirm, .may: return true; default: return false } }
         func ref(_ v: Safety.Verdict) -> Bool { if case .refuse = v { return true }; return false }
-        t(Job.wantsResume("继续刚才的任务") && Job.wantsResume("继续") && !Job.wantsResume("继续往下滚动"), "续做口令")
         t(conf(Safety.label("发送", role: "button", app: "QQ")), "发送要确认")
         t(conf(Safety.label("Delete", role: "button", app: "Finder")), "Delete 要确认")
         t(ref(Safety.label("立即支付", role: "button", app: "Safari")), "支付要拒绝")
@@ -480,12 +479,16 @@ enum SelfTest {
         t(Hotwords.terms("帮我找小明") == ["小明"] && Hotwords.terms("YouTube").contains("YouTube") && Hotwords.terms("这个东西").isEmpty && Hotwords.terms("搜索基础模型的课程").first == "基础模型", "取词 \(Hotwords.terms("小明")) \(Hotwords.terms("基础模型入门教程"))")
         for a in ["打开 Chrome 搜索基模", "今天天气不错", "帮我写一封邮件给张三", "打开计算器算一下 27×13"] { t(Hearing.hints(a, words: w).isEmpty, "不该乱提示 \(a) → \(Hearing.hints(a, words: w))") }
         t(Apps.find("Croom")?.url.lastPathComponent == "Google Chrome.app", "按读音找应用"); t(Apps.find("完全不存在的应用") == nil, "不乱找应用")
-        for a in ["哦，你为什么不", "回车呢，我我需要你来帮我调研呀，你你怎么没有继续？进行呢"] { t(Job.isNudge(a), "催促 \(a)") }
-        t(!Job.isNudge("帮我打开 QQ"), "不是催促"); t(Parser.isProse("明白了，是 AI 模型学习。我这就去搜。") && !Parser.isProse("click #3"), "大白话")
+        t(Parser.isProse("明白了，是 AI 模型学习。我这就去搜。") && !Parser.isProse("click #3"), "大白话")
         let z = LiveView.outSize(CGRect(x: 0, y: 0, width: 1920, height: 1080)); t(z.width * z.height <= 1_500_000 && z.height == 1000, "截图尺寸上限，高正好 1000")
         for (q, want) in [("计算器", "Calculator.app"), ("微信", "WeChat.app"), ("QQ", "QQ.app"), ("QQ音乐", "QQMusic.app"), ("备忘录", "Notes.app"), ("浏览器", "Google Chrome.app"), ("访达", "Finder.app"), ("系统设置", "System Settings.app"), ("哔哩哔哩", "哔哩哔哩.app"), ("飞书", "Lark.app")] {
             let got = Apps.find(q)?.url.lastPathComponent; t(got == want, "找应用 \(q) → \(got ?? "无")")
         }
+        // 每件事一本，翻得到，忘不掉
+        eq("resume 7", .resume(7, off: false)); eq("resume", .resume(nil, off: false)); eq("resume off 7", .resume(7, off: true)); eq("resume 7 号", .resume(7, off: false))
+        eq("recall 7", .recall(7, round: nil, "", part: 1)); eq("recall 7:12", .recall(7, round: 12, "", part: 1)); eq("recall 7:12 2", .recall(7, round: 12, "", part: 2)); eq("recall \"7:12\"", .recall(7, round: 12, "", part: 1))
+        eq("recall \"吴六 电话\"", .recall(nil, round: nil, "吴六 电话", part: 1)); eq("recall 7 \"退回\"", .recall(7, round: nil, "退回", part: 1)); eq("recall \"138\"", .recall(nil, round: nil, "138", part: 1)); t(Parser.parse("recall") != .command(.recall(nil, round: nil, "", part: 1)), "recall 要写找什么")
+        t(Agent.short(["✓ click #3", "✓ note \"甲\" → 记下了", "· 看最新画面", "✗ click #4 → 没有"], "7:3") == "[回执]\n✗ click #4 → 没有" && Agent.short(["· " + String(repeating: "字", count: 900)], "7:3").contains("recall 7:3") && Agent.short(["✓ tick 1 → 完成 1/2"], "7:3").isEmpty, "收起来的一轮只留值得说的")
         print(bad == 0 ? "通过 \(n) 项" : "失败 \(bad) / \(n)")
         return bad == 0
     }
@@ -567,6 +570,33 @@ enum SelfTest {
         await go("边说边做时夹着旁人的话", ["start:live:打开微信", "add:用户说完了，最后说的是：找到小王", "release:打开微信，找到小王"]) { e, _ in e.partial(u(1, "打开微信，晚上")); e.partial(u(1, "打开微信，晚上")); e.final(v(1, .me, [("打开微信，", true), ("晚上吃火锅吗", false), ("找到小王", true)])) }
         await go("旁人开头不动手", ["stranger"]) { e, h in h.voice = .other; say(e, 1, "打开微信，找到小王"); e.final(v(1, .other, [("打开微信，找到小王", false)])) }
         await go("准备之后发现是旁人", ["start:draft:打开微信", "retreat", "stranger"]) { e, _ in e.lull(u(1, "打开微信")); e.pause(v(1, .other, [("打开微信", false)])); e.final(v(1, .other, [("打开微信", false)])) }
+        // 每件事一本，翻得到，忘不掉
+        do {
+            func t(_ ok: Bool, _ what: String) { n += 1; if !ok { bad.append("✗ " + what) } }
+            let d = FileManager.default.temporaryDirectory.appendingPathComponent("dive-matters-\(getpid())"); defer { try? FileManager.default.removeItem(at: d) }
+            func disk() -> String { ((try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []).compactMap { try? String(contentsOf: $0, encoding: .utf8) }.joined() }
+            var b = Matters(d), m = b.begin("把报名信都登记好"); t(m.id == 1 && b.books.isEmpty && !m.planned, "没做什么就不留下")
+            m.steps = ["看信", "登记"]; m.ticked = [1]
+            b.took("告诉她我八点到，别等我吃饭", message: true); b.took("13800001234", message: false); b.took("3", message: false)
+            for i in 1...300 {
+                m.rounds = i; m.notes.append(.init(text: "第\(i)封 来信人\(i) 要 \(i % 4 + 1) 个位子", round: i))
+                b.add(.init(n: i, id: i == 9 ? "local.secret" : "local.desk", app: "报名台", title: "信箱", screen: "[控件]\n#1 textarea \"正文\" = \"来自 来信人\(i)，电话 13800001234，暗号 \(i * 37)\" @5,5\n#2 row \"每屏都有的一行\" @9,9", did: ["type \"告诉她我八点到，别等我吃饭\" → 已输入"]), ["type [13 字] → 已输入"], to: m)
+            }
+            m.stays = [.init(id: "local.secret", app: "密", title: "密", page: "", from: 9, to: 9), .init(id: "local.desk", app: "报名台", title: "信箱", page: "", from: 10, to: 300)]; b.save(m)
+            t(await b.recall(1, 12, "").contains("八点到") && !disk().contains("八点到") && !disk().contains("13800001234") && disk().contains("[11 字]") && disk().contains("暗号 444"), "打的字在内存里有，硬盘上没有")
+            t(m.book().count < 6500 && m.book().contains("第300封") && m.book().contains("把报名信都登记好") && m.book().contains("☐2 登记") && m.book().contains("更早的记录"), "三百条记录的本子不长，也不瞒 \(m.book().count)")
+            let whole = await b.recall(1, nil, ""); t(whole.contains("第 1/") && whole.contains("第1封"), "整本能一段段看")
+            // 重新开始
+            b = Matters(d); t(b.books[1]?.notes.count == 300 && b.open.map(\.id) == [1] && b.begin("别的").id == 2, "重启后还在")
+            let hit = await b.recall(nil, nil, "来信人77 暗号"); t(hit.split(separator: "\n").dropFirst().first?.contains("1:77（") == true, "按词翻得到那一轮 \(hit.clipped(200))"); t(await b.recall(nil, nil, "每屏都有").contains("1:1 到 1:300"), "到处都有的只说一次"); t(await b.recall(nil, nil, "报名信登记").contains("1 号的本子"), "差一两个字也翻得到"); t(await b.recall(nil, nil, "完全无关zz").contains("没翻到"), "没有就说没有")
+            t(b.list(but: 2).contains("1 号") && b.list(but: 2).contains("1/2 步") && b.list(but: 1).isEmpty, "没做完的列得出来 \(b.list(but: 2))")
+            t(b.proof(1, now: "").contains("[各处最后一次看到的样子]") && b.proof(1, now: "").count < 14_000, "验收拿得到原文")
+            b.sweep(hidden: { $0 == "local.secret" }); t(await b.recall(1, 9, "").contains("没有存着") && !disk().contains("来信人9 ") && disk().contains("来信人10 ") && b.books[1]?.notes.count == 299, "后来不给看的应用，存过的也拿掉")
+            b.sweep(Date().addingTimeInterval(8 * 86400)); t(await b.recall(1, 12, "").contains("没有存着") && b.books[1] != nil, "画面留七天"); b.sweep(Date().addingTimeInterval(31 * 86400)); t(b.books.isEmpty && disk().isEmpty, "本子留三十天")
+            let old = FileManager.default.temporaryDirectory.appendingPathComponent("dive-job-\(getpid()).json"); try? Data(#"{"goal":"旧的那件","steps":["甲","乙"],"ticked":[1],"notes":["丙"],"proofs":{"丙":"丁"},"waiting":[],"at":\#(Date().timeIntervalSinceReferenceDate)}"#.utf8).write(to: old)
+            b = Matters(d, before: old); t(b.open.first?.goal == "旧的那件" && b.open.first?.left == [2] && !FileManager.default.fileExists(atPath: old.path), "以前版本没做完的那件接过来")
+            b.save(m); b.clear(); t(!FileManager.default.fileExists(atPath: d.path) && b.books.isEmpty, "一次全清")
+        }
         // The microphone is shared; only who began when is remembered.
         do {
             func t(_ ok: Bool, _ what: String) { n += 1; if !ok { bad.append("✗ " + what) } }

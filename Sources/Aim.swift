@@ -41,7 +41,7 @@ import Foundation
     nonisolated(unsafe) static var drawn = false
     nonisolated static func rule(_ raw: String, busy: Bool = false) -> Kind {
         let s = Talk.clean(raw), f = s.folded
-        if called(raw) || Job.wantsResume(s) || drawn && Quick.wipes(s) { return .task }
+        if called(raw) || drawn && Quick.wipes(s) { return .task }
         let parts = s.split(whereSeparator: { "，。；！？,;!?".contains($0) }).map { String($0).trimmingCharacters(in: .whitespaces) }
         if let first = parts.first(where: { $0.folded.count > 2 }) ?? parts.first {
             var t = first, wanted = false, moved = true

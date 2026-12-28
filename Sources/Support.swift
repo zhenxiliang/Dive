@@ -129,7 +129,7 @@ enum Prefs {
     nonisolated(unsafe) private static var testHidden: [String] = []
     static var hidden: [String] {
         get { headless ? testHidden : d.stringArray(forKey: "hidden") ?? [] }
-        set { if headless { testHidden = newValue } else { d.set(newValue, forKey: "hidden") } }
+        set { if headless { testHidden = newValue } else { d.set(newValue, forKey: "hidden") }; Task { @MainActor in Matters.shared.sweep() } }
     }
     /// Which model decides, and what the two places hold. The keys are not kept here.
     nonisolated(unsafe) private static var testMain: Profile?, testOther: Profile?, testBrain = "deepseek"

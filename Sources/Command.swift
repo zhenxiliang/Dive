@@ -25,7 +25,7 @@ enum Command: Equatable {
     /// One open tab, by its title.
     case shut(String)
     case menu([String])
-    case menus(String?)
+    case menus([String])
     case wait(Int)
     /// Stays put for the whole of it, for the person to look.
     case stay(Int)
@@ -54,7 +54,10 @@ enum Command: Equatable {
     case memo(String)
     case plan([String])
     case tick([Int])
-    case resume
+    /// Take up an unfinished matter by its number, or let it be for good.
+    case resume(Int?, off: Bool)
+    /// Look something up in what is kept of earlier work: a matter, one round of it, or whatever holds these words.
+    case recall(Int?, round: Int?, String, part: Int)
     case note(String)
     case remember(String)
     case forget(String)
@@ -101,7 +104,7 @@ enum Command: Equatable {
         switch self {
         case .click(let p, _, let right): switch p { case .elem, .text, .beside: return !right; default: return false }
         case .key(let k): return k.allSatisfy { ["tab", "esc", "escape", "up", "down", "left", "right", "pageup", "pagedown", "home", "end"].contains($0.lowercased()) }
-        case .set, .pick, .scroll, .find, .read, .front, .zoom, .place, .wait, .waitText, .waitUntil, .see, .plan, .tick, .note, .memo, .word, .resume, .grid, .point, .sheet, .ink, .clear, .letters: return true
+        case .set, .pick, .scroll, .find, .read, .front, .zoom, .place, .wait, .waitText, .waitUntil, .see, .plan, .tick, .note, .memo, .word, .resume, .recall, .grid, .point, .sheet, .ink, .clear, .letters: return true
         case .type(let t): return !t.contains("\n")
         default: return false
         }
@@ -169,7 +172,7 @@ enum Parser {
         }
         return l.isEmpty ? .bad(how) : .command(.waitUntil(l, every: every, act: act))
     }
-    static let verbs: Set<String> = ["stay", "halt", "instead", "word", "click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "menus", "wait", "look", "find", "read", "zoom", "drag", "slide", "point", "sheet", "ink", "size", "clear", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "resume", "remember", "forget", "ignore", "shape", "reflex", "middle", "long", "move", "down", "up", "think", "js"]
+    static let verbs: Set<String> = ["stay", "halt", "instead", "word", "click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "menus", "wait", "look", "find", "read", "zoom", "drag", "slide", "point", "sheet", "ink", "size", "clear", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "resume", "recall", "remember", "forget", "ignore", "shape", "reflex", "middle", "long", "move", "down", "up", "think", "js"]
     static func parse(_ raw: String, lenient: Bool = false) -> ParseResult {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.isEmpty || s.hasPrefix("```") || s.hasPrefix("//") || s.hasPrefix("<") { return .blank }
@@ -190,7 +193,7 @@ enum Parser {
         func bad() -> ParseResult {
             let big = a.compactMap { num($0.text) }.contains { $0 > 1000 }
             if slip(a.filter { !$0.quoted }.flatMap { $0.text.split(whereSeparator: { ",|".contains($0) }).compactMap { Double($0) } }) { return .bad(pixels) }
-            let known = ["stay", "click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "wait", "look", "find", "read", "drag", "slide", "point", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "place", "front", "shape", "reflex", "middle", "long", "move", "down", "up"].contains(verb)
+            let known = ["stay", "click", "double", "right", "set", "pick", "type", "key", "hold", "scroll", "path", "open", "window", "shut", "menu", "wait", "look", "find", "read", "drag", "slide", "point", "say", "show", "ask", "done", "keep", "plan", "tick", "note", "grid", "see", "use", "memo", "recall", "place", "front", "shape", "reflex", "middle", "long", "move", "down", "up"].contains(verb)
             return .bad("这条没有执行：\(raw.clipped(60))。" + (big ? "坐标超出了 0 到 1000 的范围" : known ? "\(verb) 的写法不对，照说明里的格式写" : "没有 \(verb) 这个命令"))
         }
         func place(_ i: Int) -> (Place, Int)? {
@@ -300,8 +303,8 @@ enum Parser {
             return n.isEmpty ? bad() : .command(.window(n))
         case "menu":
             let p = a.flatMap { $0.text.components(separatedBy: ">") }.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            return p.count >= 2 ? .command(.menu(p)) : .command(.menus(p.first))
-        case "menus": return .command(.menus(a.first?.text))
+            return .command(p.count >= 2 ? .menu(p) : .menus(p))
+        case "menus": return .command(.menus(a.map(\.text)))
         case "stay":
             guard let f = a.first, let n = Double(f.text) else { return bad() }
             return .command(.stay(max(200, min(60_000, Int(n < 61 ? n * 1000 : n)))))
@@ -351,7 +354,15 @@ enum Parser {
             // Accept both separate quotes and one quoted string split by semicolons.
             let l = (a.count == 1 ? a[0].text.components(separatedBy: CharacterSet(charactersIn: ";；\n")) : a.map(\.text)).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && $0 != ";" }
             return l.isEmpty ? bad() : .command(.plan(l))
-        case "resume": return .command(.resume)
+        case "resume": return .command(.resume(a.compactMap { Int($0.text.filter(\.isNumber)) }.first, off: a.contains { $0.text.lowercased() == "off" }))
+        case "recall":
+            // 7, 7:12, 7:12 2, "words", 7 "words"
+            var id: Int?, round: Int?, part = 1, words: [String] = []
+            for (i, x) in a.enumerated() {
+                let t = x.text.replacingOccurrences(of: "：", with: ":"), n = t.replacingOccurrences(of: "号", with: "").split(separator: ":", omittingEmptySubsequences: false).map { Int($0) }
+                if i == 0, n.count <= 2, let k = n[0], !x.quoted || n.count == 2 { id = k; round = n.count == 2 ? n[1] : nil } else if !x.quoted, let k = Int(t) { part = k } else if !t.isEmpty { words.append(t) }
+            }
+            return id == nil && words.isEmpty ? bad() : .command(.recall(id, round: round, words.joined(separator: " "), part: part))
         case "tick":
             let l = a.compactMap { Int($0.text.filter(\.isNumber)) }
             return l.isEmpty ? bad() : .command(.tick(l))

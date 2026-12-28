@@ -453,6 +453,10 @@ struct SettingsView: View {
                     Text("只存在这台 Mac 上，留 30 天。金额按模型返回的用量估算，以它的账单为准。" + (Meter.unpriced > 0 ? "有 \(Meter.unpriced) 次用的模型没填价格，没算进金额。" : "")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(); Button("清空任务记录") { Ledger.shared.clear() }
                 }
+                HStack {
+                    Text("它做过的每件事也记在这台 Mac 上，好让它不忘、翻得到：你的原话、记录和结果留 \(Int(Matters.days)) 天，当时画面上的文字留 \(Int(Matters.screens)) 天，不存图，也不存有密码框的画面；替你写的消息只记字数。").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(); Button("让它全忘掉") { Matters.shared.clear() }
+                }
             }
             // DeepSeek's prices are known. Any other model's are for the person to say.
             ForEach([m.main, m.other].filter { !$0.genuine && !$0.title.isEmpty }, id: \.id) { PriceRows(f: $0) }

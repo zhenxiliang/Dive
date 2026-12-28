@@ -1,3 +1,4 @@
+import os
 import AppKit
 import Carbon.HIToolbox
 
@@ -250,9 +251,23 @@ enum Input {
         }
         return Chord(key: k, code: CGKeyCode(c), flags: f)
     }
+    /// Who hears the keys. The system's own windows for saving and opening are drawn by another process: it has a window of its own in the very
+    /// same place, never shown, and keys that go to the app instead are lost.
+    static func hears(_ pid: pid_t) -> pid_t {
+        if let h = heard.withLock({ $0 }), h.pid == pid, nowMs() - h.at < 200 { return h.to }
+        let to = drawer(pid); heard.withLock { $0 = (pid, to, nowMs()) }; return to
+    }
+    private static let heard = OSAllocatedUnfairLock<(pid: pid_t, to: pid_t, at: Double)?>(initialState: nil)
+    private static func drawer(_ pid: pid_t) -> pid_t {
+        guard let w = AX.elem(AX.app(pid), kAXFocusedWindowAttribute).map(AX.windowID), w != 0, let l = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]],
+              let own = l.first(where: { ($0[kCGWindowNumber as String] as? CGWindowID) == w }), let at = own[kCGWindowBounds as String] as? NSDictionary else { return pid }
+        for x in l { guard let p = x[kCGWindowOwnerPID as String] as? pid_t, p != pid, x[kCGWindowIsOnscreen as String] as? Bool != true, x[kCGWindowBounds as String] as? NSDictionary == at, x[kCGWindowLayer as String] as? Int == own[kCGWindowLayer as String] as? Int else { continue }
+            var b = [CChar](repeating: 0, count: 4096); if proc_pidpath(p, &b, 4096) > 0, String(cString: b).contains(".xpc/") { return p } }
+        return pid
+    }
     static func key(_ c: Chord, pid: pid_t, holdMs: Int = 14) async {
         guard allowed else { return }
-        post(c, true, pid)
+        let pid = hears(pid); post(c, true, pid)
         var left = holdMs; while left > 0, allowed { await nap(min(20, left)); left -= 20 }
         post(c, false, pid); await nap(10)
     }
@@ -326,6 +341,7 @@ enum Input {
         }
     }
     static func text(_ s: String, pid: pid_t, live: @escaping () -> Bool) async {
+        let to = hears(pid)
         for ch in s {
             if !live() { return }
             if ch == "\n" { if let c = chord("return") { await key(c, pid: pid) }; continue }
@@ -334,7 +350,7 @@ enum Input {
                 guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { return }
                 e.flags = []
                 e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
-                e.postToPid(pid)
+                e.postToPid(to)
             }
             await nap(6)
         }

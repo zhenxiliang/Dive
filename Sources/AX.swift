@@ -111,6 +111,14 @@ enum AX {
             .max { rect($0).width * rect($0).height < rect($1).width * rect($1).height } ?? ws.first
     }
 
+    /// What lies over a window and has to be dealt with first: its sheet, or a dialog that holds up the whole app.
+    static func over(_ w: AXUIElement) -> AXUIElement {
+        var at = w; while let s = elems(at, kAXChildrenAttribute).first(where: { str($0, kAXRoleAttribute) == kAXSheetRole }) { at = s }
+        if !CFEqual(at, w) || bool(w, kAXModalAttribute) { return at }
+        var pid: pid_t = 0; AXUIElementGetPid(w, &pid)
+        return elems(app(pid), kAXWindowsAttribute).first { bool($0, kAXModalAttribute) && rect($0).width > 60 }.map(over) ?? w
+    }
+
     private static let keys: [String] = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
         kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXChildrenAttribute,
@@ -562,24 +570,18 @@ enum AX {
 
     // MARK: menu bar — works while the app stays in the background
 
-    static func menuItem(_ pid: pid_t, path: [String]) -> AXUIElement? {
-        guard let bar = elem(app(pid), kAXMenuBarAttribute) else { return nil }
-        var level = elems(bar, kAXChildrenAttribute)
-        var hit: AXUIElement?
-        for (i, raw) in path.enumerated() {
-            let want = raw.folded
-            hit = level.first { str($0, kAXTitleAttribute).folded == want } ?? level.first { str($0, kAXTitleAttribute).folded.hasPrefix(want) && !want.isEmpty }
-            guard let h = hit else { return nil }
-            if i < path.count - 1 { level = elems(h, kAXChildrenAttribute).flatMap { elems($0, kAXChildrenAttribute) } }
+    /// Follows a path through the menus: the item it ends at, how much of the path was found, and what is there to choose from at that point.
+    static func menu(_ pid: pid_t, _ path: [String]) -> (item: AXUIElement?, known: Int, inside: [String]) {
+        guard let bar = elem(app(pid), kAXMenuBarAttribute) else { return (nil, 0, []) }
+        func below(_ e: AXUIElement) -> [AXUIElement] { elems(e, kAXChildrenAttribute).flatMap { elems($0, kAXChildrenAttribute) } }
+        var level = elems(bar, kAXChildrenAttribute), hit: AXUIElement?, known = 0
+        for raw in path {
+            let want = raw.folded; guard !want.isEmpty, let h = level.first(where: { str($0, kAXTitleAttribute).folded == want }) ?? level.first(where: { str($0, kAXTitleAttribute).folded.hasPrefix(want) }) else { break }
+            hit = h; known += 1; level = below(h)
+            // Some are filled in only when they are opened.
+            if level.isEmpty, !elems(h, kAXChildrenAttribute).isEmpty { AXUIElementPerformAction(h, kAXPressAction as CFString); usleep(150_000); level = below(h); AXUIElementPerformAction(h, kAXCancelAction as CFString) }
         }
-        return hit
-    }
-    static func menuTitles(_ pid: pid_t, under top: String? = nil) -> [String] {
-        guard let bar = elem(app(pid), kAXMenuBarAttribute) else { return [] }
-        let tops = elems(bar, kAXChildrenAttribute)
-        guard let top else { return tops.map { str($0, kAXTitleAttribute) }.filter { !$0.isEmpty } }
-        guard let t = tops.first(where: { str($0, kAXTitleAttribute).folded == top.folded }) else { return [] }
-        return elems(t, kAXChildrenAttribute).flatMap { elems($0, kAXChildrenAttribute) }.map { str($0, kAXTitleAttribute) }.filter { !$0.isEmpty }
+        return (hit, known, level.map { str($0, kAXTitleAttribute) + (elems($0, kAXChildrenAttribute).isEmpty || known == 0 ? "" : " ▸") }.filter { !$0.isEmpty })
     }
     /// Resolves cmd+s style shortcuts to the menu item that owns them.
     static func menuItem(_ pid: pid_t, char: String, mods: CGEventFlags) -> AXUIElement? {
