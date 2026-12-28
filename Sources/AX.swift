@@ -101,24 +101,34 @@ enum AX {
     }
 
     static func mainWindow(_ pid: pid_t) -> AXUIElement? {
-        let a = app(pid)
-        for k in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
-            if let w = elem(a, k), str(w, kAXRoleAttribute) == kAXWindowRole, !bool(w, kAXMinimizedAttribute), rect(w).width > 60 { return w }
-        }
+        let a = app(pid), usable = [kAXFocusedWindowAttribute, kAXMainWindowAttribute].compactMap { elem(a, $0) }.filter { str($0, kAXRoleAttribute) == kAXWindowRole && !bool($0, kAXMinimizedAttribute) && rect($0).width > 60 }
+        // A panel over the main window is looked at together with it, as a sheet or a popover is, also while it has the keyboard. One that holds up the app is looked at alone.
+        if usable.count == 2, !CFEqual(usable[0], usable[1]), !bool(usable[0], kAXModalAttribute), LiveView.together(rect(usable[0]), rect(usable[1])), Ensemble.set(pid, windowID(usable[1]), alone: true).panes.contains(where: { $0.id == windowID(usable[0]) }) { return usable[1] }
+        if let w = usable.first { return w }
         // Finder reports the desktop itself as a window-like scroll area.
         let ws = elems(a, kAXWindowsAttribute).filter { str($0, kAXRoleAttribute) == kAXWindowRole }
         return ws.filter { !bool($0, kAXMinimizedAttribute) && rect($0).width > 60 }
             .max { rect($0).width * rect($0).height < rect($1).width * rect($1).height } ?? ws.first
     }
 
-    /// What lies over a window and has to be dealt with first: its sheet, or a dialog that holds up the whole app.
-    static func over(_ w: AXUIElement) -> AXUIElement {
-        var at = w; while let s = elems(at, kAXChildrenAttribute).first(where: { str($0, kAXRoleAttribute) == kAXSheetRole }) { at = s }
-        if !CFEqual(at, w) || bool(w, kAXModalAttribute) { return at }
-        var pid: pid_t = 0; AXUIElementGetPid(w, &pid)
-        return elems(app(pid), kAXWindowsAttribute).first { bool($0, kAXModalAttribute) && rect($0).width > 60 }.map(over) ?? w
+    /// The window that has the app's keyboard, be it a sheet, a popover or a panel: the one the focused control is in.
+    static func ears(_ pid: pid_t) -> CGWindowID {
+        // What lives in another process says nothing of use about the windows of this one.
+        let a = app(pid), w = elem(a, kAXFocusedUIElementAttribute).flatMap { maker($0) ?? pid == pid ? windowID($0) : nil } ?? 0
+        return w != 0 ? w : elem(a, kAXFocusedWindowAttribute).map(windowID) ?? 0
     }
-
+    private typealias Real = @convention(c) (AXUIElement, UnsafeMutablePointer<pid_t>) -> AXError
+    private static let real = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetActualPid").map { unsafeBitCast($0, to: Real.self) }
+    /// The process that hears the keys. The system draws the insides of some panels and popovers for the app in a process of its own, with a window of its
+    /// own that is never shown, and keys that go to the app instead are lost. A web page has a process too, but no window: its keys go through the app.
+    static func hearer(_ pid: pid_t) -> pid_t {
+        // Before the app says which control has the focus, what fills the window with the keyboard tells.
+        let a = app(pid), f = elem(a, kAXFocusedUIElementAttribute) ?? elem(a, kAXFocusedWindowAttribute).flatMap { elems($0, kAXChildrenAttribute).first }
+        guard let q = f.flatMap(maker), q != pid, !Ensemble.windows(of: q).isEmpty else { return pid }
+        return q
+    }
+    /// The process a thing really lives in, whichever app shows it.
+    static func maker(_ e: AXUIElement) -> pid_t? { var p: pid_t = 0; return real?(e, &p) == .success && p > 0 ? p : nil }
     private static let keys: [String] = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
         kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXChildrenAttribute,
@@ -134,7 +144,7 @@ enum AX {
 
     private static let titlebar = ["AXCloseButton": "关闭窗口", "AXMinimizeButton": "最小化", "AXZoomButton": "缩放窗口", "AXFullScreenButton": "全屏"]
 
-    private struct Node { let e: AXUIElement; let depth: Int; let inRow: Bool; var path: [Spot] = [], inPage = false, inBar = false, area = -1 }
+    private struct Node { let e: AXUIElement; let depth: Int; let inRow: Bool; var path: [Spot] = [], inPage = false, inBar = false, area = -1, home = CGRect.zero }
     /// Whether tabs and toolbars are written in one line, and whether plain words in a list entry carry their position. Tests compare both ways.
     nonisolated(unsafe) static var tight = true, spots = true
     /// Which child of which container something came from.
@@ -289,16 +299,20 @@ enum AX {
         s.title = str(win, kAXTitleAttribute)
         let space = crop ?? s.frame
 
-        var stack: [Node] = [Node(e: whole ? page(win)?.area ?? win : win, depth: whole ? 1 : 0, inRow: false)]
-        // Open menus, sheets and floating dialogs belong to the same moment on screen.
-        for c in elems(root, kAXChildrenAttribute).reversed() where !whole && str(c, kAXRoleAttribute) == "AXMenu" { stack.append(Node(e: c, depth: 0, inRow: false)) }
-        for w in elems(root, kAXWindowsAttribute) where !whole && !CFEqual(w, win) {
-            let sub = str(w, kAXSubroleAttribute)
+        var stack: [Node] = [Node(e: whole ? page(win)?.area ?? win : win, depth: whole ? 1 : 0, inRow: false, home: s.frame)]
+        // Open menus and whatever the app has put on the window belong to the same moment on screen. What lies in front is told first:
+        // it is what has just come up, and a long window behind it must not crowd it out.
+        var upon: [AXUIElement] = []
+        for c in elems(root, kAXChildrenAttribute).reversed() where !whole && str(c, kAXRoleAttribute) == "AXMenu" { upon.append(c) }
+        let windows = whole ? [] : elems(root, kAXWindowsAttribute), panes = whole ? [] : Ensemble.set(pid, s.windowID).panes
+        for w in windows where !CFEqual(w, win) {
             // In full screen, browsers keep the toolbar in a separate window above the page.
             let bar = space.width > s.frame.width - 2 && space.height > s.frame.height + 20 && space.contains(CGPoint(x: rect(w).midX, y: rect(w).midY)) && rect(w).height < 180
-            if ["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(sub) || bool(w, "AXModal") || bar { stack.append(Node(e: w, depth: 0, inRow: false)) }
+            if bar || bool(w, kAXModalAttribute) { upon.append(w) }
         }
-        var visited = 0, areas: [Veil.Page] = []
+        for p in panes.reversed() where p.id != s.windowID { if let r = Ensemble.root(p, panes, windows, root), !upon.contains(where: { CFEqual($0, r) }), !CFEqual(r, win) { upon.append(r) } }
+        stack += upon.map { Node(e: $0, depth: 0, inRow: false, home: rect($0)) }
+        var visited = 0, areas: [Veil.Page] = [], parts: [pid_t: CGRect] = [:]
         var texts = Set<String>(), shelves: [Shelf] = [], pageLines = 0, tabs: [(at: Int, id: Int, name: String, on: Bool)] = [], bar: [(at: Int, id: Int, name: String, off: Bool)] = []
         var near: (String, CGRect) = ("", .zero)
         func at(_ f: CGRect) -> String {
@@ -317,9 +331,13 @@ enum AX {
                   let v = raw as? [AnyObject], v.count == keys.count else { continue }
             func S(_ i: Int) -> String { (v[i] as? String) ?? "" }
             let role = S(0), sub = S(1)
+            // Already told, on its own.
+            if n.depth > 0, ["AXPopover", "AXSheet", "AXMenu"].contains(role), upon.contains(where: { CFEqual($0, n.e) }) { continue }
             let f = rect(v[5], v[6])
-            let isMenu = role.hasPrefix("AXMenu")
-            if !whole && n.depth > 0 && !isMenu && f.width > 0 && f.height > 0 && !f.intersects(s.frame.insetBy(dx: -4, dy: -4)) && !f.intersects(space) { continue }
+            if !whole, f.width > 0, let q = maker(n.e), q != pid { parts[q] = parts[q]?.union(f) ?? f }
+            let isMenu = role.hasPrefix("AXMenu"), home = ["AXPopover", "AXSheet", "AXMenu"].contains(role) ? f : n.home
+            // Scrolled out of the window it is in.
+            if !whole && n.depth > 0 && !isMenu && f.width > 0 && f.height > 0 && !f.intersects(home.insetBy(dx: -4, dy: -4)) { continue }
             var area = n.area
             if role == "AXWebArea" { if hidden.contains(where: { CFEqual($0, n.e) }) { continue }; area = areas.count; areas.append(Veil.Page(e: n.e, frame: f)) }
             if s.cut == nil, let page = areas.first?.frame, n.inPage || areas.count > 1, ["AXWebArea", "AXCanvas", "AXImage", "AXVideo"].contains(role) || sub == "AXVideo" {
@@ -398,9 +416,10 @@ enum AX {
             if descend && n.depth < 60 {
                 let inRow = n.inRow || kind == "row", many = kids.count >= 3 && !inRow && !isMenu
                 if many { shelves.append(Shelf(total: kids.count, up: n.path.map(\.list))) }
-                for (i, k) in kids.enumerated().reversed() { stack.append(Node(e: k, depth: n.depth + 1, inRow: inRow, path: many ? n.path + [Spot(list: shelves.count - 1, nth: i)] : n.path, inPage: n.inPage || role == "AXWebArea", inBar: n.inBar || role == "AXToolbar", area: area)) }
+                for (i, k) in kids.enumerated().reversed() { stack.append(Node(e: k, depth: n.depth + 1, inRow: inRow, path: many ? n.path + [Spot(list: shelves.count - 1, nth: i)] : n.path, inPage: n.inPage || role == "AXWebArea", inBar: n.inBar || role == "AXToolbar", area: area, home: home)) }
             }
         }
+        if !whole { Ensemble.note(pid, parts) }
         s.pages = areas; s.buried = hidden.count
         // Forty open tabs would cost more words each round than the page itself.
         let gone = "\u{1}"
@@ -567,6 +586,68 @@ enum AX {
         }
         return b.1
     }
+
+    /// Where the keys are: the control that has the focus and what it stands in, which is the window with the keyboard or a popover, sharing the keyboard of the
+    /// window it hangs on. `main`: that is the app's main window, not something that has come up.
+    private static func stand(_ pid: pid_t, _ window: AXUIElement) -> (focus: AXUIElement?, root: AXUIElement, window: AXUIElement, main: Bool) {
+        let a = app(pid), w = elem(a, kAXFocusedWindowAttribute) ?? window, f = elem(a, kAXFocusedUIElementAttribute), id = f.flatMap { maker($0) == pid ? windowID($0) : nil } ?? 0
+        if let f, id != 0, id != windowID(w), !elems(a, kAXWindowsAttribute).contains(where: { windowID($0) == id }) {
+            var at = f; while let up = elem(at, kAXParentAttribute), windowID(up) == id { at = up }
+            return (f, at, w, false)
+        }
+        return (f, w, w, elem(a, kAXMainWindowAttribute).map { CFEqual($0, w) } ?? true)
+    }
+    private static func writes(_ e: AXUIElement?) -> Bool { e.map { ["AXTextField", "AXTextArea", "AXComboBox"].contains(str($0, kAXRoleAttribute)) } ?? false }
+    /// The buttons in something, by every name they go by. `once`: without those whose name comes again, which belong to the entries of a list.
+    private static func buttons(_ l: [AXUIElement], pages: Bool = true, once: Bool = false) -> [String] {
+        var out: [[String]] = [], left = l, n = 0
+        while let e = left.popLast(), n < 500 {
+            n += 1; let r = str(e, kAXRoleAttribute)
+            if r == kAXButtonRole { if bool(e, kAXEnabledAttribute) { out.append(names(e)) } } else if pages || r != "AXWebArea" { left += elems(e, kAXChildrenAttribute) }
+        }
+        return (once ? out.filter { b in out.filter { $0.first == b.first }.count == 1 } : out).flatMap { $0 }
+    }
+    /// What Return would press. `sure`: the button or link with the focus on a page, or the button the window names. Popovers, and some sheets, do not say which of
+    /// theirs it is; then it may be any of them. `form`: a line in a form sends the form off, by one of these. `near`: anywhere else on a page only a script knows; these
+    /// stand beside the field.
+    static func returns(_ pid: pid_t, _ window: AXUIElement) -> (sure: [String], form: [String], near: [String]) {
+        let s = stand(pid, window), named = elem(s.window, kAXDefaultButtonAttribute).map(names) ?? []
+        var up: [AXUIElement] = [], at = s.focus
+        while let e = at, up.count < 40, !["AXWindow", "AXApplication"].contains(str(e, kAXRoleAttribute)) { up.append(e); at = elem(e, kAXParentAttribute) }
+        if let page = up.firstIndex(where: { str($0, kAXRoleAttribute) == "AXWebArea" }), let f = up.first, page > 0 {
+            if !writes(f) { return (names(f) + named, [], []) }
+            let inside = up[1...page]
+            if let form = inside.first(where: { str($0, kAXSubroleAttribute) == "AXLandmarkForm" }) { let l = buttons([form]); return str(f, kAXRoleAttribute) == "AXTextArea" ? (named, [], l) : (named, l, []) }
+            return (named, [], inside.first { !buttons([$0]).isEmpty }.map { buttons([$0], once: true) } ?? [])
+        }
+        if !CFEqual(s.root, s.window) { return (buttons([s.root]), [], []) }
+        if !named.isEmpty { return (named, [], []) }
+        // Nothing in the window itself: then a popover that hangs on it gets the key.
+        let own = elems(app(pid), kAXWindowsAttribute), id = windowID(s.window), panes = Ensemble.set(pid, id, alone: true).panes
+        return (buttons(panes.filter { p in p.id != id && !own.contains { windowID($0) == p.id } }.compactMap { Ensemble.root($0, panes, own, app(pid)) }.filter { !str($0, kAXRoleAttribute).hasPrefix("AXMenu") } + (s.main ? [] : [s.window])), [], [])
+    }
+    /// The buttons a shortcut might belong to. No app says which button has which, and its own come before those of the menu. Nothing is in doubt while words are
+    /// being written, nor for a command of the menu that text itself carries out, nor where the menu of the main window has the command.
+    static func maybe(_ pid: pid_t, _ window: AXUIElement, _ c: Input.Chord, _ item: AXUIElement?) -> [String] {
+        let command = c.flags.contains(.maskCommand), letter = c.key.count == 1
+        guard command ? letter || ["return", "enter"].contains(c.key) : letter && !c.flags.contains(.maskControl) else { return [] }
+        let s = stand(pid, window)
+        if writes(s.focus) { if !command { return [] }; if let item, NSTextView.instancesRespond(to: Selector(str(item, kAXIdentifierAttribute))) { return [] } }
+        if s.main, item != nil || !command { return [] }
+        return buttons([s.root], pages: !s.main)
+    }
+    /// What lies at a place in the window a click there goes to. What only lies over it, and lets the mouse through, or is another window, is not asked.
+    static func thing(_ pid: pid_t, _ p: CGPoint, _ window: CGWindowID) -> AXUIElement? {
+        let a = app(pid), to = Input.spot(p, pid: pid, fallback: window).home; var e: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(a, Float(p.x), Float(p.y), &e) == .success, let hit = e else { return nil }
+        let at = windowID(hit); if to == 0 || at == 0 || at == to || Ensemble.owner(at) != pid { return hit }
+        let l = Ensemble.set(pid, window).panes; guard let pane = l.first(where: { $0.id == to }), var x = Ensemble.root(pane, [pane], elems(a, kAXWindowsAttribute), a) else { return nil }
+        for _ in 0..<40 { guard let k = elems(x, kAXChildrenAttribute).last(where: { rect($0).contains(p) }) else { break }; x = k }
+        return x
+    }
+    /// What an open menu has to choose from. A mark for those that lead on to another.
+    static func offers(_ m: AXUIElement) -> [String] { entries(of: m).map { str($0, kAXTitleAttribute) + (elems($0, kAXChildrenAttribute).isEmpty ? "" : " ▸") }.filter { !$0.isEmpty } }
+    static func entries(of m: AXUIElement) -> [AXUIElement] { let l = elems(m, kAXChildrenAttribute); return l.count == 1 && str(l[0], kAXRoleAttribute) == "AXMenu" ? elems(l[0], kAXChildrenAttribute) : l }
 
     // MARK: menu bar — works while the app stays in the background
 

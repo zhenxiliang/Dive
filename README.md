@@ -1,3 +1,5 @@
+> **操作修复开发快照：调整弹窗与菜单的定位、键盘焦点和点击前确认。尚未完成真实窗口回归测试。**
+
 <div align="center">
 
 <img src="Icon/Dive-1024.png" width="168" alt="Dive 图标">

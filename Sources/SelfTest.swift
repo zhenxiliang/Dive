@@ -215,7 +215,7 @@ enum SelfTest {
         do {
             func pic(_ f: (Int, Int) -> UInt8) -> Reflex.Small { var p = [UInt8](repeating: 0, count: 320 * 240 * 3); for y in 0..<240 { for x in 0..<320 { let v = f(x, y), i = (y * 320 + x) * 3; p[i] = v; p[i + 1] = v; p[i + 2] = v } }; return .init(w: 320, h: 240, px: p) }
             let a = pic { _, _ in 60 }, b = pic { x, y in (40..<72).contains(x) && (40..<72).contains(y) ? 200 : 60 }, c = pic { x, y in y < 200 ? 180 : 60 }
-            t(Effects.say(a, a, busy: []) == "画面没有任何变化" && Effects.say(a, b, busy: []).contains("(175,233)") && Effects.say(a, c, busy: []) == "整个画面都变了", "变化在哪：\(Effects.say(a, b, busy: []))")
+            t(Effects.say(a, a, busy: []) == "画面没看出变化" && Effects.say(a, b, busy: []).contains("(175,233)") && Effects.say(a, c, busy: []) == "整个画面都变了", "变化在哪：\(Effects.say(a, b, busy: []))")
             t(Effects.say(a, b, busy: Effects.changed(a, b)).contains("没有别的变化"), "本来就在动的不算")
             typealias W = Effects.Word
             let n = Effects.news([W(text: "Score 12", x: 100, y: 50), W(text: "你的回合", x: 500, y: 900)], [W(text: "Score 16", x: 102, y: 50), W(text: "Game over", x: 500, y: 500)])

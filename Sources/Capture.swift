@@ -1,9 +1,124 @@
 import AppKit
+import os
 import CoreImage
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 struct Shot { let jpeg: Data; let crop: CGRect; let size: CGSize; var look: Reflex.Small?; var at = 0.0 }
+
+/// What is being worked on: a window and everything the app has put on it, front to back. Sheets, popovers, small panels, lists and menus are
+/// windows of their own to the system. The picture, the numbered list, clicks and keys all go by this one answer.
+enum Ensemble {
+    struct Pane { let id: CGWindowID, frame: CGRect, layer: Int }
+    private typealias Con = @convention(c) () -> Int32
+    private typealias Kin = @convention(c) (Int32, CGWindowID) -> Unmanaged<CFArray>?
+    private static func sky<T>(_ n: String, _: T.Type) -> T? { dlsym(dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY), n).map { unsafeBitCast($0, to: T.self) } }
+    private static let con = sky("SLSMainConnectionID", Con.self)?() ?? 0, kin = sky("SLSCopyAssociatedWindows", Kin.self)
+    private typealias Tags = @convention(c) (Int32, CGWindowID, UnsafeMutablePointer<UInt64>, Int32) -> Int32
+    private static let tags = sky("SLSGetWindowTags", Tags.self)
+    /// Lies over the rest for show only: the app has told the system that the mouse goes through it.
+    static func airy(_ w: CGWindowID) -> Bool { flag(w, 9) }
+    /// Takes the real keyboard as soon as it is pressed into, although its app stays behind: small panels that float over the work of others.
+    static func grabs(_ w: CGWindowID) -> Bool { flag(w, 16) }
+    private static func flag(_ w: CGWindowID, _ bit: UInt64) -> Bool { var t: UInt64 = 0; return w != 0 && tags?(con, w, &t, 64) == 0 && t & 1 << bit != 0 }
+    /// The windows the app has fastened together with this one, whatever they are.
+    static func hung(_ w: CGWindowID) -> Set<CGWindowID> { Set((kin?(con, w)?.takeRetainedValue() as? [NSNumber] ?? []).map(\.uint32Value) + [w]) }
+    /// The parts of an app's windows that the system draws for it in another process, as of the last look. That process has a window of its own in the very
+    /// same place, never shown, and what is meant for such a part has to be sent there.
+    struct Guest { let by: pid_t, id: CGWindowID, frame: CGRect }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var guests: [pid_t: [Guest]] = [:], bare: [pid_t: Double] = [:]
+    static func guest(_ pid: pid_t, at p: CGPoint, in f: CGRect) -> Guest? { lock.withLock { guests[pid]?.first { $0.frame.contains(p) && f.insetBy(dx: -2, dy: -2).contains($0.frame) } } }
+    static func note(_ pid: pid_t, _ parts: [pid_t: CGRect]) {
+        let new = parts.compactMap { q, r in windows(of: q).filter { $0.frame.insetBy(dx: -2, dy: -2).contains(r) }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }.map { Guest(by: q, id: $0.id, frame: $0.frame) } }
+        lock.withLock { guests[pid] = new }
+    }
+    /// All windows of a process, shown or not. Those that draw web pages have none; that is remembered for a while.
+    static func windows(of q: pid_t) -> [Pane] {
+        if let t = lock.withLock({ bare[q] }), nowMs() - t < 3000 { return [] }
+        let l = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { w -> Pane? in
+            guard w[kCGWindowOwnerPID as String] as? pid_t == q, let id = w[kCGWindowNumber as String] as? CGWindowID, let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b) else { return nil }
+            return Pane(id: id, frame: f, layer: (w[kCGWindowLayer as String] as? Int) ?? 0)
+        }
+        lock.withLock { bare[q] = l.isEmpty ? nowMs() : nil }
+        return l
+    }
+    /// Every window the app has on the screen now, but for specks.
+    static func ids(_ pid: pid_t) -> Set<CGWindowID> {
+        Set((CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { w in
+            w[kCGWindowOwnerPID as String] as? pid_t == pid && (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }.map { $0.width > 20 && $0.height > 20 } == true ? w[kCGWindowNumber as String] as? CGWindowID : nil })
+    }
+    static func owner(_ w: CGWindowID) -> pid_t? {
+        ((CGWindowListCreateDescriptionFromArray([UnsafeRawPointer(bitPattern: UInt(w))].withUnsafeBufferPointer { CFArrayCreate(nil, UnsafeMutablePointer(mutating: $0.baseAddress!), 1, nil) }) as? [[String: Any]])?.first)?[kCGWindowOwnerPID as String] as? pid_t
+    }
+    /// The window in hand. `lay`: what already lay about when it was taken; `seen`: what there was at the last look; `brought`: what has come up, or come
+    /// to have the keys, through something that was done here.
+    private struct Hand { var window: CGWindowID, asked: Bool, lay: Set<CGWindowID>, seen: Set<CGWindowID>, brought: Set<CGWindowID> = [], last: Set<CGWindowID>, ears: CGWindowID }
+    nonisolated(unsafe) private static var hand: [pid_t: Hand] = [:]
+    static func drop() { lock.withLock { hand = [:] } }
+    static func look(_ pid: pid_t, _ window: CGWindowID, asked: Bool) {
+        let now = ids(pid), e = AX.ears(pid)
+        lock.withLock { var h = hand[pid].flatMap { $0.window == window && $0.asked == asked ? $0 : nil } ?? Hand(window: window, asked: asked, lay: now, seen: now, last: now, ears: e); h.seen = now; h.last = now; h.ears = e; hand[pid] = h }
+    }
+    /// Before and after each thing that is done. `mine`: what is new comes of it. What an app opens by itself is nobody's doing, and gets nothing that was meant for
+    /// the window in hand until it has been looked at.
+    static func notice(_ pid: pid_t, mine: Bool) {
+        let now = ids(pid), e = AX.ears(pid)
+        lock.withLock { guard var h = hand[pid] else { return }; if mine { h.brought.formUnion(now.subtracting(h.last)); if e != h.ears { h.brought.insert(e) } }; h.last = now; h.ears = e; hand[pid] = h }
+    }
+    /// Whether keys may go to a window while another is in hand.
+    static func invited(_ pid: pid_t, _ w: CGWindowID, _ window: CGWindowID) -> Bool {
+        let l = set(pid, window, alone: true).panes; return l.isEmpty || l.contains { $0.id == w } || lock.withLock { hand[pid] }.map { $0.window != window || $0.brought.contains(w) } ?? true
+    }
+    /// What lies over a window belongs to it, and so does what stands by it and was brought up here, or has come up since it was taken and been looked at. `apart`: neither shown nor touched. That is what already lay over a window
+    /// that was asked for by name, and what has come up by itself since the last look. `alone`: only what is fastened to it or floats.
+    static func set(_ pid: pid_t, _ window: CGWindowID, alone: Bool = false) -> (panes: [Pane], apart: Set<CGWindowID>) {
+        guard window != 0, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return ([], []) }
+        let all = list.compactMap { w -> Pane? in
+            guard w[kCGWindowOwnerPID as String] as? pid_t == pid, let id = w[kCGWindowNumber as String] as? CGWindowID, let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b),
+                  id == window || f.width > 20 && f.height > 20 && ((w[kCGWindowAlpha as String] as? Double) ?? 1) > 0.05 else { return nil }
+            return Pane(id: id, frame: f, layer: (w[kCGWindowLayer as String] as? Int) ?? 0)
+        }
+        guard let at = all.firstIndex(where: { $0.id == window }) else { return ([], []) }
+        let mine = hung(window), own = all[at].frame, near = own.insetBy(dx: -80, dy: -80), h = lock.withLock { hand[pid] }.flatMap { $0.window == window ? $0 : nil }
+        let loose = all.filter { !mine.contains($0.id) && $0.layer == 0 }.map(\.id), over = alone ? [] : Set(all[..<at].filter { loose.contains($0.id) && $0.frame.intersects(own) }.map(\.id))
+        let came = h.map { $0.seen.subtracting($0.lay).union($0.brought) } ?? [], apart = Set(loose.filter { id in h.map { !$0.brought.contains(id) && (!$0.seen.contains(id) || $0.asked && over.contains(id) && $0.lay.contains(id)) } ?? false }.flatMap(hung))
+        return (all.filter { p in mine.contains(p.id) || !apart.contains(p.id) && (over.contains(p.id) || (p.layer > 0 ? p.frame.width * p.frame.height < 1_200_000 : !alone && came.contains(p.id)) && p.frame.intersects(near)) }, apart)
+    }
+    /// Windows of the app that are not in the picture although they might be looked for there: set aside, or brought up too far away.
+    static func missing(_ pid: pid_t, _ window: CGWindowID) -> Set<CGWindowID> {
+        let s = set(pid, window); return s.apart.union(lock.withLock { hand[pid] }.flatMap { $0.window == window ? $0.brought.intersection(ids(pid)).subtracting(s.panes.map(\.id)) : nil } ?? [])
+    }
+    /// The menu that is open in the app, the innermost one: a window on the level of menus that the app itself does not count among its windows.
+    static func menu(_ pid: pid_t) -> AXUIElement? {
+        let l = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { w -> Pane? in
+            guard w[kCGWindowOwnerPID as String] as? pid_t == pid, let n = w[kCGWindowLayer as String] as? Int, n >= Int(CGWindowLevelForKey(.popUpMenuWindow)), let id = w[kCGWindowNumber as String] as? CGWindowID, let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b) else { return nil }
+            return Pane(id: id, frame: f, layer: n)
+        }
+        if l.isEmpty { return nil }
+        let a = AX.app(pid)
+        // Entries do not say which window they are in, only what lies at a place does.
+        for f in l.map(\.frame) { for y in [0.5, 0.2, 0.8] {
+            var e: AXUIElement?; guard AXUIElementCopyElementAtPosition(a, Float(f.midX), Float(f.minY + f.height * y), &e) == .success, var at = e else { continue }
+            for _ in 0..<4 { if AX.str(at, kAXRoleAttribute) == kAXMenuRole { return at }; guard let up = AX.elem(at, kAXParentAttribute) else { break }; at = up }
+        } }
+        return AX.elems(a, kAXChildrenAttribute).first { AX.str($0, kAXRoleAttribute) == kAXMenuRole }
+    }
+    /// The same thing as accessibility knows it: one of the app's windows, or what is found at a place where nothing else of the app lies over it.
+    static func root(_ p: Pane, _ panes: [Pane], _ windows: [AXUIElement], _ app: AXUIElement) -> AXUIElement? {
+        if let w = windows.first(where: { AX.windowID($0) == p.id }) { return w }
+        let over = panes.prefix { $0.id != p.id }; var steps = 0
+        for (x, y) in [(0.5, 0.5), (0.5, 0.15), (0.5, 0.85), (0.15, 0.5), (0.85, 0.5)] {
+            let q = CGPoint(x: p.frame.minX + p.frame.width * x, y: p.frame.minY + p.frame.height * y); var e: AXUIElement?
+            guard !over.contains(where: { $0.frame.contains(q) }), AXUIElementCopyElementAtPosition(app, Float(q.x), Float(q.y), &e) == .success, var at = e else { continue }
+            // What is drawn for the app by the system names a window of its own; the one it is shown in lies further up.
+            var top = AX.windowID(at) == p.id ? at : nil
+            while steps < 60, let up = AX.elem(at, kAXParentAttribute), case let w = AX.windowID(up), w == p.id || top == nil && !panes.contains(where: { $0.id == w }) { steps += 1; at = up; if w == p.id { top = up } }
+            if let top { return top }
+        }
+        return nil
+    }
+}
 
 /// Keeps a change-gated live view of the target app's window, so the newest frame is
 /// already in memory when a decision is needed. Other apps are blacked out by the filter.
@@ -16,7 +131,7 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
     private var pid: pid_t = 0
     private var crop: CGRect = .zero
     private var generation = 0
-    private var solo: CGWindowID = 0
+    private var solo: CGWindowID = 0, apart: Set<CGWindowID> = []
     private(set) var lastChange = 0.0
     private(set) var frames = 0
     private static let ci = CIContext(options: [.cacheIntermediates: false])
@@ -32,20 +147,15 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
         return CGSize(width: max(2, (r.width * k).rounded()), height: r.height <= 1400 && r.height > 40 ? 1000 : max(2, (r.height * k).rounded()))
     }
 
-    /// Window frame plus any popup/menu the app has open right now.
-    static func crop(pid: pid_t, window: CGRect, full: Bool = false) -> CGRect {
-        var r = window
+    /// Window frame plus whatever the app has put on it right now.
+    static func crop(window: CGRect, panes: [Ensemble.Pane], full: Bool = false) -> CGRect {
         if full, let d = displays().first(where: { $0.contains(CGPoint(x: window.midX, y: window.midY)) }) { return d }
-        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
-            for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && ((w[kCGWindowLayer as String] as? Int) ?? 0) > 0 {
-                guard let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b),
-                      f.width > 20, f.height > 20, f.width * f.height < 1_200_000, f.intersects(window.insetBy(dx: -80, dy: -80)) else { continue }
-                r = r.union(f)
-            }
-        }
+        var r = panes.reduce(window) { $0.union($1.frame) }
         for d in displays() where d.intersects(window) && d.contains(CGPoint(x: window.midX, y: window.midY)) { r = r.intersection(d) }
         return r.integral
     }
+    /// Whether one picture can hold both.
+    static func together(_ a: CGRect, _ b: CGRect) -> Bool { displays().contains { $0.contains(CGPoint(x: a.midX, y: a.midY)) && $0.contains(CGPoint(x: b.midX, y: b.midY)) } }
     static func displays() -> [CGRect] {
         var n: UInt32 = 0
         CGGetActiveDisplayList(0, nil, &n)
@@ -103,21 +213,38 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Tests: as if the window were hidden behind others.
     nonisolated(unsafe) static var alone = false
     #endif
-    static func area(pid: pid_t, window w: AXUIElement) -> (crop: CGRect, solo: CGWindowID) {
+    static func area(pid: pid_t, window w: AXUIElement) -> (crop: CGRect, solo: CGWindowID, apart: Set<CGWindowID>) {
         let id = AX.windowID(w), f = AX.rect(w)
         #if DEV
-        if alone { return (f, id) }
+        if alone { return (f, id, []) }
         #endif
-        if !visible(id) { return (f, id) }
-        return (crop(pid: pid, window: f, full: AX.bool(w, "AXFullScreen")), 0)
+        if !visible(id) { return (f, id, []) }
+        let s = Ensemble.set(pid, id)
+        return (crop(window: f, panes: s.panes, full: AX.bool(w, "AXFullScreen")), 0, s.apart)
     }
 
     /// `solo` captures that one window wherever it is; 0 captures the app's part of the display.
-    func follow(pid: pid_t, crop: CGRect, solo: CGWindowID = 0) async {
+    /// `apart`: windows of the app that are left out of it.
+    func follow(pid: pid_t, _ a: (crop: CGRect, solo: CGWindowID, apart: Set<CGWindowID>)) async {
+        guard await Self.within(4000, { await self.begin(pid, a); return true }) == nil else { return }
+        // The next look starts afresh.
+        Trace.shared.log("capture_silent"); lock.withLock { generation += 1; stream = nil; buffer = nil; strip = []; self.pid = 0 }
+    }
+    /// Asks for something that the system may never answer, and goes on without it after so long.
+    private static func within<T: Sendable>(_ ms: Int, _ work: @escaping @Sendable () async -> T?) async -> T? {
+        await withCheckedContinuation { c in
+            let over = OSAllocatedUnfairLock(initialState: false)
+            let end: @Sendable (T?) -> Void = { v in if over.withLock({ d -> Bool in defer { d = true }; return !d }) { c.resume(returning: v) } }
+            Task.detached { end(await work()) }
+            Task.detached { try? await Task.sleep(for: .milliseconds(ms)); end(nil) }
+        }
+    }
+    private func begin(_ pid: pid_t, _ a: (crop: CGRect, solo: CGWindowID, apart: Set<CGWindowID>)) async {
+        let (crop, solo, apart) = a
         guard Self.allowed, crop.width > 40, crop.height > 40 else { return }
         let (same, close, gen): (Bool, Bool, Int) = lock.withLock {
             let s = self.pid == pid && self.solo == solo && stream != nil
-            let c = s && abs(self.crop.minX - crop.minX) < 1 && abs(self.crop.minY - crop.minY) < 1 && abs(self.crop.width - crop.width) < 1 && abs(self.crop.height - crop.height) < 1
+            let c = s && self.apart == apart && abs(self.crop.minX - crop.minX) < 1 && abs(self.crop.minY - crop.minY) < 1 && abs(self.crop.width - crop.width) < 1 && abs(self.crop.height - crop.height) < 1
             if !c { generation += 1 }
             return (s, c, generation)
         }
@@ -133,7 +260,7 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
                 let k = min(CGFloat(c.width) / crop.width, CGFloat(c.height) / crop.height); c.width = max(2, Int((crop.width * k).rounded())); c.height = max(2, Int((crop.height * k).rounded()))
                 let st = SCStream(filter: SCContentFilter(desktopIndependentWindow: w), configuration: c, delegate: self)
                 try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
-                lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = solo; buffer = nil; strip = [] }
+                lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = solo; self.apart = []; buffer = nil; strip = [] }
                 try await st.startCapture()
                 return
             }
@@ -142,14 +269,17 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
                   let app = content.applications.first(where: { $0.processID == pid }) else { return }
             let cfg = Self.config(crop, display.frame)
             if same, let st = lock.withLock({ stream }), display.frame.contains(CGPoint(x: self.crop.midX, y: self.crop.midY)) {
+                // The stream goes on; only what it shows changes.
+                if lock.withLock({ self.apart != apart }) { try await st.updateContentFilter(SCContentFilter(display: display, including: [app], exceptingWindows: Self.out(content, apart))) }
                 try await st.updateConfiguration(cfg)
-                lock.withLock { if gen == generation { self.crop = crop; buffer = nil; strip = [] } }
+                lock.withLock { if gen == generation { self.crop = crop; self.apart = apart; buffer = nil; strip = [] } }
                 return
             }
+            guard lock.withLock({ gen == generation }) else { return }
             await stop()
-            let st = SCStream(filter: SCContentFilter(display: display, including: [app], exceptingWindows: []), configuration: cfg, delegate: self)
+            let st = SCStream(filter: SCContentFilter(display: display, including: [app], exceptingWindows: Self.out(content, apart)), configuration: cfg, delegate: self)
             try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
-            lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = 0; buffer = nil; strip = [] }
+            lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = 0; self.apart = apart; buffer = nil; strip = [] }
             try await st.startCapture()
         } catch {
             Trace.shared.log("capture_error", ["e": "\(error.localizedDescription)"])
@@ -239,13 +369,14 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             try? await Task.sleep(for: .milliseconds(25))
         }
-        return lock.withLock({ solo }) != 0 ? nil : await Self.once(pid: pid, crop: crop)
+        return lock.withLock({ solo }) != 0 ? nil : await Self.within(4000) { [apart = lock.withLock { apart }] in await Self.once(pid: pid, crop: crop, apart: apart) }
     }
-    static func once(pid: pid_t, crop: CGRect) async -> Shot? {
+    private static func out(_ c: SCShareableContent, _ apart: Set<CGWindowID>) -> [SCWindow] { c.windows.filter { apart.contains($0.windowID) } }
+    static func once(pid: pid_t, crop: CGRect, apart: Set<CGWindowID> = []) async -> Shot? {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
               let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: crop.midX, y: crop.midY)) }),
               let app = content.applications.first(where: { $0.processID == pid }) else { return nil }
-        let f = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+        let f = SCContentFilter(display: display, including: [app], exceptingWindows: out(content, apart))
         guard let img = try? await SCScreenshotManager.captureImage(contentFilter: f, configuration: config(crop, display.frame)), let j = jpeg(CIImage(cgImage: img)) else { return nil }
         return Shot(jpeg: j, crop: crop, size: CGSize(width: img.width, height: img.height))
     }
@@ -278,7 +409,7 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
         if id != 0, let w = content.windows.first(where: { $0.windowID == id }) {
             f = SCContentFilter(desktopIndependentWindow: w); c.sourceRect = CGRect(x: r.minX - w.frame.minX, y: r.minY - w.frame.minY, width: r.width, height: r.height)
         } else if let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: r.midX, y: r.midY)) }), let app = content.applications.first(where: { $0.processID == pid }) {
-            f = SCContentFilter(display: d, including: [app], exceptingWindows: []); c.sourceRect = CGRect(x: r.minX - d.frame.minX, y: r.minY - d.frame.minY, width: r.width, height: r.height)
+            f = SCContentFilter(display: d, including: [app], exceptingWindows: Self.out(content, lock.withLock { apart })); c.sourceRect = CGRect(x: r.minX - d.frame.minX, y: r.minY - d.frame.minY, width: r.width, height: r.height)
         } else { return nil }
         // Every pixel the screen has, then enlarged so that the model gets enough to look at.
         let px = CGFloat(f.pointPixelScale)

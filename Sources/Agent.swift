@@ -160,7 +160,7 @@ import Vision
     nonisolated(unsafe) static var muse = true
     /// It turns this off itself where not every step needs thinking about, and on again.
     /// The last click that visibly did something.
-    private var heard: (p: CGPoint, at: Double)?
+    private var heard: (p: CGPoint, at: Double, window: CGWindowID)?
     private var overthought = false, musing = true, patience = 40
     private var told = 0, marked = 0, barren = 0, progressed = false
     /// Which spots keep refusing, whatever else is going well.
@@ -376,7 +376,7 @@ import Vision
             _ = AX.wake(pid)
             guard let w = AX.mainWindow(pid) else { return }
             let a = LiveView.area(pid: pid, window: w)
-            await view.follow(pid: pid, crop: a.crop, solo: a.solo)
+            await view.follow(pid: pid, a)
         }
         cool()
     }
@@ -440,7 +440,7 @@ import Vision
     /// Rounds in a row with nothing done and nothing happening.
     private var dawdle = 0
     /// Clicks and keys in a row that changed nothing, and when one last did.
-    private var deaf = 0, answered = 0.0
+    private var deaf = 0, answered = 0.0, doneAt = 0.0
     /// Nothing moves unless something is done: a puzzle, a board, the other side's turn already over.
     private var calm: Bool { nowMs() - max(livelyAt, missionAt) > 2500 }
     /// Squares that keep changing with nobody touching anything.
@@ -502,7 +502,7 @@ import Vision
         case .together(let ks, _), .press(let ks): return await barred(.key(ks), s)
         case .click, .tap, .hover, .release, .grab, .letGo, .scroll, .path, .drag, .pull, .use, .wait, .unreflex, .slide: return nil
         case .key(let ks):
-            for k in ks { guard let ch = Input.chord(k), Safety.key(ch, Safety.needsScene(ch) ? await scene(target, s) : Safety.Scene(app: appName())) == .ok, !ch.flags.contains(.maskCommand) else { return "按 \(k) 每次都要用户确认，或会影响整个应用，不能做成反射" } }
+            for k in ks { guard let ch = Input.chord(k), case let (sc, beside) = Safety.needsScene(ch) ? await scene(target, s, ch) : (Safety.Scene(app: appName()), ""), Safety.key(ch, sc) == .ok, beside.isEmpty || Safety.label(beside, role: "button", app: appName()) == .ok, !ch.flags.contains(.maskCommand), await doubt(ch, s).may == nil else { return "按 \(k) 每次都要用户确认，或会影响整个应用，不能做成反射" } }
             return nil
         default: return "反射里只能用鼠标和键盘的动作"
         }
@@ -534,6 +534,40 @@ import Vision
     private func handsOn(_ pid: pid_t) async -> CGWindowID {
         let w = targetWindow
         return await Task.detached(priority: .userInitiated) { w.map { AX.windowID($0) } ?? AX.mainWindow(pid).map { AX.windowID($0) } ?? 0 }.value
+    }
+    /// Keys go to the window that has the app's keyboard, as a person's would: a sheet, a popover or a panel over the one in hand, or what was brought up from there.
+    /// A window that has taken it by itself does not get what was meant for the one in hand. `only`: nothing is done unless the keyboard is in the wrong window.
+    private func listen(_ pid: pid_t, _ window: CGWindowID, only: Bool = false) async {
+        let (w, astray) = await Task.detached(priority: .userInitiated) { () -> (CGWindowID, Bool) in
+            let w = AX.ears(pid), astray = w != window && !Ensemble.invited(pid, w, window)
+            return (w == 0 || astray ? window : w, astray)
+        }.value
+        if !only || astray { await Input.focusQuietly(pid, w) }
+    }
+    /// Before a key is sent, everything it might press is judged: what the menu has under it, what the window has, and what cannot be told.
+    private func gate(_ ch: Input.Chord, _ s: Snapshot, _ e: Int) async -> Outcome? {
+        let (sc, beside) = Safety.needsScene(ch) ? await scene(s.pid, s, ch) : (Safety.Scene(app: appName()), "")
+        if let stop = await both(Safety.key(ch, sc), ch.key == "space" ? "" : beside, e) { return stop }
+        let (item, may) = await doubt(ch, s)
+        if let item, let stop = await approve(Safety.label(item, role: "menuitem", app: appName()), e) { return stop }
+        // The person is not asked about a mere guess. Named, the button is judged for what it is.
+        return may.map { .fail("没按：这个键是哪个按钮的快捷键，应用没有说，而这个窗口里有「\($0.oneLine.clipped(24))」。要按哪个按钮就按名字 click 它，要用菜单里的命令就写 menu") }
+    }
+    /// Asked about once when both say the same.
+    private func both(_ v: Safety.Verdict, _ beside: String, _ e: Int) async -> Outcome? {
+        if let stop = await approve(v, e) { return stop }
+        let b = beside.isEmpty ? .ok : Safety.label(beside, role: "button", app: appName())
+        if case .may(let k, _) = v, case .may(let l, _) = b, k == l { return nil }
+        return await approve(b, e)
+    }
+    /// The menu entry with these keys, and a button in the window that needs a yes and might have them too.
+    private func doubt(_ ch: Input.Chord, _ s: Snapshot) async -> (item: String?, may: String?) {
+        guard let w = s.window else { return (nil, nil) }
+        let pid = s.pid, app = appName()
+        return await Task.detached(priority: .userInitiated) {
+            let i = Input.hears(pid) == pid ? AX.menuItem(pid, char: ch.key, mods: ch.flags).flatMap { AX.bool($0, kAXEnabledAttribute) ? $0 : nil } : nil
+            return (i.map { AX.str($0, kAXTitleAttribute) }, Safety.needsScene(ch) ? nil : AX.maybe(pid, w, ch, i).first { Safety.label($0, role: "button", app: app) != .ok })
+        }.value
     }
     /// Puts a reflex to rest for good, with the reason for the model to read.
     private func rest(_ name: String, _ why: String) {
@@ -587,7 +621,7 @@ import Vision
             let v = t.count >= 3 ? Chase.speed(t) : (0, 0), dt = nowMs() - g.at + Chase.lead
             aim = CGPoint(x: min(max(p.x + v.0 * dt, 0.002), 0.998), y: min(max(p.y + v.1 * dt, 0.002), 0.998)); nerves[i].spots.append((p, now))
         }
-        nerves[i].last = now; nerves[i].fired += 1; reflexFired += 1
+        nerves[i].last = now; nerves[i].fired += 1; reflexFired += 1; Input.mind(pid)
         var todo: [(Command, Bool)] = []
         for a in d.acts {
             guard let f = Nerve.fill(a, aim), case .command(let c) = Parser.parse(f) else { return }
@@ -611,14 +645,14 @@ import Vision
                 guard live2(e), target == pid, l.valid else { return }
                 if let k = nerves.firstIndex(where: { $0.def.name == name }) { nerves[k].cleared = true }
                 ui?.cursor(to: p, label: name.clipped(10), tap: true)
-                await hand { await Input.$lease.withValue(l) { await Input.click(p, pid: pid, window: wid, count: n, right: right) } }
+                await hand { await Input.$lease.withValue(l) { _ = await Input.click(p, pid: pid, window: wid, count: n, right: right) } }
             // Return says something else as soon as the focus moves, so where it would land is read each time.
             case .key, .hold, .together, .press:
                 if let why = await barred(c, nerveSnap) { rest(name, why); return }
                 guard live2(e), target == pid, l.valid else { return }
                 switch c {
-                case .key(let ks): await Input.focusQuietly(pid, wid); for k in ks { if let ch = Input.chord(k) { await Input.$lease.withValue(l) { await Input.key(ch, pid: pid, holdMs: 28) } } }
-                case .hold(let k, let ms): if let ch = Input.chord(k) { await Input.focusQuietly(pid, wid); await Input.$lease.withValue(l) { await Input.key(ch, pid: pid, holdMs: ms) } }
+                case .key(let ks): await listen(pid, wid); for k in ks { if let ch = Input.chord(k) { await Input.$lease.withValue(l) { await Input.key(ch, pid: pid, holdMs: 28) } } }
+                case .hold(let k, let ms): if let ch = Input.chord(k) { await listen(pid, wid); await Input.$lease.withValue(l) { await Input.key(ch, pid: pid, holdMs: ms) } }
                 default: _ = await Input.$lease.withValue(l) { await perform(c, nerveSnap, crop, e) }
                 }
             case .wait(let ms): try? await Task.sleep(for: .milliseconds(min(ms, 2000)))
@@ -1059,7 +1093,7 @@ import Vision
                     if again >= 5 || long { history.append("\(clock)  " + (again >= 5 ? "同一条命令连着做了 \(again) 遍" : "这一轮已经做了 6 秒，画面早就变了") + "，剩下的没有做"); halted = true; g.cancel(); break }
                 }
                 // Feeling its way along, a hair further each time, and nothing on the screen answers: it would go on until it is cut off.
-                if mission == nil, case .ok(let m) = r { if m.hasSuffix("画面没看出变化") { blank += 1 } else if case .wait = c {} else { blank = 0 } }
+                if mission == nil, case .ok(let m) = r { if m.contains(Self.still) { blank += 1 } else if case .wait = c {} else { blank = 0 } }
                 if blank >= 4 {
                     receipts.append("[注意] 连着 \(blank) 下画面都没有变，剩下的没有做。先看画面，换一个办法"); Trace.shared.log("stall", ["n": blank, "ran": ran.count])
                     halted = true; wantImage = true; g.cancel(); break
@@ -1203,7 +1237,7 @@ import Vision
                 if moved && progressed || nowMs() - firedWell < 3000 || (small()?.blank ?? 0) > 0.93 { dawdle = 0 } else { dawdle += 1 }
                 if dawdle == 3 { Trace.shared.log("dawdle", ["round": rounds]) }
                 progressed = false
-                if !acts.isEmpty { barren = acts.contains { l in ["→ 成功", "→ 有反应", "→ 收走了", "→ 已送达"].contains { l.contains($0) } } ? 0 : barren + 1 }
+                if !acts.isEmpty { barren = acts.contains { l in ["→ 成功", "→ 有反应", "→ 收走了"].contains { l.contains($0) } } ? 0 : barren + 1 }
                 wantImage = true
                 _ = await view.settle(since: seen.at, quiet: 40, cap: 160)
                 if moved { await come(toRest: 700) }
@@ -1332,10 +1366,13 @@ import Vision
                 }
                 var win = chosen
                 if let w = win, AX.rect(w).width < 1 { win = nil }
+                // A dialog that holds up the whole app comes before the window that was asked for.
+                if win != nil, let m = AX.elems(AX.app(pid), kAXWindowsAttribute).first(where: { AX.bool($0, kAXModalAttribute) && AX.rect($0).width > 60 }) { win = m }
                 win = win ?? AX.mainWindow(pid)
                 guard let win else { return (AX.snapshot(pid: pid), nil, .zero) }
-                let (crop, solo) = LiveView.area(pid: pid, window: win)
-                await view.follow(pid: pid, crop: crop, solo: solo)
+                Ensemble.look(pid, AX.windowID(win), asked: chosen.map { CFEqual($0, win) } ?? false)
+                let place = LiveView.area(pid: pid, window: win), crop = place.crop
+                await view.follow(pid: pid, place)
                 async let s = AX.snapshot(pid: pid, preferred: win, crop: crop)
                 async let i = image && !desktop && LiveView.shareable(AX.windowID(win)) ? view.shot(pid: pid, crop: crop) : nil
                 let (snap, shot) = await (s, i)
@@ -1399,6 +1436,8 @@ import Vision
         if out.snap.windowID != 0, !LiveView.shareable(out.snap.windowID) { s += "[状态] 这个应用不允许被截图，看不到画面是正常的，不是出错。只用下面的控件信息操作\n" }
         else if out.snap.windowID != 0, !LiveView.visible(out.snap.windowID) { s += "[状态] 窗口不在用户当前的桌面空间，截图可能是旧的；控件信息仍然是最新的\n" }
         else if out.snap.windowID != 0, frontedAt < 0, LiveView.covered(out.snap.windowID) { s += "[状态] 窗口被别的窗口完全挡住，画面有可能停住不动；front 能把它露出来\n" }
+        let aside = await Task.detached { [id = out.snap.windowID] in let a = Ensemble.missing(pid, id); return a.isEmpty ? [] : AX.elems(AX.app(pid), kAXWindowsAttribute).filter { a.contains(AX.windowID($0)) }.map { AX.str($0, kAXTitleAttribute).oneLine.clipped(40) } }.value
+        if !aside.isEmpty { s += "[状态] 这个应用还有窗口不在图里：\(aside.map { "「\($0)」" }.joined(separator: "、"))。要用哪个就 window \"它的标题\"\n" }
         let human = Safety.isHumanCheck(out.snap.lines); guarded = veiled || human
         let net = await Task.detached { [w = out.snap.window] in w.flatMap { AX.page($0) }.map { ($0.loaded, (AX.attr($0.area, "AXURL") as? URL)?.absoluteString.clipped(400) ?? "") } }.value
         if let net { out.page = net.1 }; site = URL(string: out.page)?.host() ?? ""
@@ -1515,9 +1554,9 @@ import Vision
         var s = s
         // Something was done since the last look: read the controls again, and give a new page time to appear.
         if movedAt > 0 {
-            let pid = s.pid, from = movedAt, t = nowMs()
+            let pid = s.pid, from = movedAt, t = nowMs(), chosen = targetWindow
             while nowMs() - t < 2500 {
-                let fresh = await Task.detached(priority: .userInitiated) { () -> (Snapshot, Bool) in (AX.snapshot(pid: pid, crop: crop), AX.mainWindow(pid).flatMap { AX.page($0)?.loaded } ?? true) }.value
+                let fresh = await Task.detached(priority: .userInitiated) { () -> (Snapshot, Bool) in (AX.snapshot(pid: pid, preferred: chosen, crop: crop), (chosen ?? AX.mainWindow(pid)).flatMap { AX.page($0)?.loaded } ?? true) }.value
                 s = fresh.0
                 let turned = view.lastChange > from || nowMs() - from > 700
                 if fresh.1, turned {
@@ -1765,22 +1804,33 @@ import Vision
         }
     }
     /// Reads what has the focus, so Return is judged by where it lands.
-    private func scene(_ pid: pid_t, _ s: Snapshot) async -> Safety.Scene {
+    /// `beside`: the button of the form, or next to the field, that Return might press as well. It is judged on top of the rest, never instead of it.
+    private func scene(_ pid: pid_t, _ s: Snapshot, _ ch: Input.Chord? = nil) async -> (Safety.Scene, beside: String) {
+        await listen(pid, s.windowID)
         let app = appName(), win = s.window, said = goalNow + "\n" + (job?.goal ?? "")
-        return await Task.detached(priority: .userInitiated) { () -> Safety.Scene in
-            var c = Safety.Scene(app: app); c.goal = said
+        return await Task.detached(priority: .userInitiated) { () -> (Safety.Scene, beside: String) in
+            var c = Safety.Scene(app: app), to = (sure: [String](), form: [String](), near: [String]()); c.goal = said
+            // Of several buttons it might be, the one that calls for the most care.
+            func care(_ l: [String]) -> String {
+                let v = l.map { n -> (String, Int) in switch Safety.label(n, role: "button", app: app) { case .ok: return (n, 0); case .may: return (n, 1); case .confirm: return (n, 2); case .refuse: return (n, 3) } }
+                return v.max { $0.1 < $1.1 }.map { m in v.first { $0.1 == m.1 }?.0 ?? "" } ?? ""
+            }
             if let win {
-                if let b = AX.elem(win, kAXDefaultButtonAttribute) { c.button = AX.str(b, kAXTitleAttribute) }
+                to = AX.returns(pid, win); if let ch, ch.flags.contains(.maskCommand) { to.sure += AX.maybe(pid, win, ch, nil) }
+                c.button = care(to.sure)
                 if Safety.isBrowser(app), let p = AX.page(win) { c.host = ((AX.attr(p.area, "AXURL") as? URL)?.host() ?? "").lowercased() }
             }
-            guard let f = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute) else { return c }
+            guard let f = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute) else { return (c, care(to.form + to.near)) }
             let r = AX.str(f, kAXRoleAttribute), sub = AX.str(f, kAXSubroleAttribute)
             c.role = sub == "AXSearchField" ? "search" : ["AXTextArea": "textarea", "AXTextField": "field", "AXComboBox": "field", "AXButton": "button", "AXLink": "link", "AXMenuItem": "menuitem"][r] ?? r.lowercased()
             c.about = [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXIdentifierAttribute].map { AX.str(f, $0) }.filter { !$0.isEmpty }.joined(separator: " ")
             c.draft = AX.attr(f, kAXValueAttribute) as? String
             // Outside a page the browser's own address bar has no text area around it.
             if c.role == "field", !c.host.isEmpty, let p = win.flatMap({ AX.page($0) }), AX.rect(f).midY < AX.rect(p.area).minY { c.role = "search" }
-            return c
+            // Not where the field is there for searching. And what merely stands near it only where neither the site nor anything else settles what Return means.
+            var t = c; t.button = ""; t.app = "Safari"; t.role = c.role == "search" ? "search" : "textarea"
+            let talk = !c.host.isEmpty && Safety.enter(t) == .ok; t.host = "x.invalid"
+            return (c, Safety.enter(t) == .ok ? "" : care(to.form + (talk || Safety.enter(c) != .ok ? [] : to.near)))
         }.value
     }
     /// The field's text with what was typed put back letter for letter, when the system changed only its case or quotes. Nil when there is nothing to mend.
@@ -1795,6 +1845,7 @@ import Vision
     private func haul(_ a: CGPoint, _ b: CGPoint, _ el: Elem?, _ onto: String, _ s: Snapshot, _ crop: CGRect, _ e: Int) async -> Outcome {
         let pid = target
         if let stop = await approve(Safety.label(onto, role: "button", app: appName()), e) { return stop }
+        if seizes(a, s) { return .fail(Self.theirs) }
         set("拖动\(el.map { "「\($0.name.clipped(14))」" } ?? "")", .acting)
         let before = small(), busy = restless(), from = el.map { AX.rect($0.ref) } ?? .zero, at = nowMs()
         ui?.cursor(to: a, label: "拖动", tap: true)
@@ -1873,8 +1924,19 @@ import Vision
         }
     }
     private func exec(_ c: Command, _ s: Snapshot, _ crop: CGRect, _ e: Int) async -> Outcome {
-        let measured: Bool = { guard mission != nil else { return false }; switch c { case .click, .key, .hold, .path, .drag, .pull, .slide, .type, .set, .pick, .scroll, .tap, .hover, .with, .together, .press, .release, .grab, .letGo: return true; default: return false } }()
+        let acts: Bool = { switch c { case .click, .key, .hold, .path, .drag, .pull, .slide, .type, .set, .pick, .scroll, .tap, .hover, .with, .together, .press, .release, .grab, .letGo: return true; default: return false } }(), measured = mission != nil && acts, opens: Bool = { if case .menu = c { return true }; return false }()
+        // A window that comes up or goes away is an answer too, wherever on the screen that is.
+        let pid = target, open = acts ? Ensemble.ids(pid) : []
+        // What comes up within two seconds of something being done has come of it.
+        Ensemble.notice(pid, mine: nowMs() - doneAt < 2000); if acts || opens { doneAt = nowMs() }
+        defer { Ensemble.notice(pid, mine: nowMs() - doneAt < 2000) }
+        func windows() -> String? { let now = Ensemble.ids(pid); return !acts || now == open || target != pid ? nil : now.subtracting(open).isEmpty ? "少了一个窗口" : "多了一个窗口" }
         let was = measured ? small() : nil, busy = measured ? restless() : []
+        if pid != 0 { Input.mind(pid) }
+        way = nil
+        // Meant for the menu that was put away: they would land in whatever lies behind it.
+        if stowed != nil, acts { switch c { case .click: break; case .key(["esc"]): stowed = nil; return .ok("菜单已经收起来了")
+            case .key, .type, .hold, .together, .press: stowed = nil; return .fail("菜单已经收起来了，没有按键。要里面哪一项就重新打开它，再 click \"那一项\""); default: stowed = nil } }
         let began = nowMs(); var r = await Input.$lease.withValue(lease) { await perform(c, s, crop, e) }
         if measured, let was, live(e) {
             // Long enough for most answers to show; a moment more where nothing else is going on.
@@ -1882,16 +1944,79 @@ import Vision
             while live(e), nowMs() - began < least { try? await Task.sleep(for: .milliseconds(12)) }
             actedAt = nowMs()
             if let now = small() {
-                let did = !Effects.changed(was, now).subtracting(busy).isEmpty, eff = Effects.say(was, now, busy: busy)
+                let seen = !Effects.changed(was, now).subtracting(busy).isEmpty, other = seen ? nil : windows(), did = seen || other != nil, eff = other ?? Effects.say(was, now, busy: busy)
                 if did { lastEffect = nowMs(); progressed = true }
                 // Scrolling always shows something; whether the thing itself still answers is told by clicks and keys.
                 if case .scroll = c {} else if did { deaf = 0; answered = nowMs() } else { deaf += 1; if answered == 0 { answered = began } }
-                if case .ok(let m) = r { r = .ok(did && (m.hasPrefix("没有反应") || m.hasPrefix("按键已送达") || m.hasPrefix("点击已送达") || m.hasPrefix("移过去了")) ? "有反应，" + eff : m.isEmpty || m == "有反应" || m == "没有反应" || m.hasPrefix("按键已送达") ? (did ? "有反应，" : "没有反应，") + eff : m + "；" + eff) }
+                if case .ok(let m) = r {
+                    let none = ["按了，", "点了，"].contains { m.hasPrefix($0) }
+                    r = .ok(did && (none || m.hasPrefix("没有反应") || m.hasPrefix("移过去了")) ? "有反应，" + eff : none || m.isEmpty || m == "有反应" || m == "没有反应" ? (did ? "有反应，" : "没有反应，") + eff : m + "；" + eff)
+                }
             }
+        } else if case .ok(let m) = r, m == "按了，" + Self.still || m == "点了，" + Self.still {
+            // Some answers take a moment, most of all where another process draws them. Told too soon that nothing happened, the same thing gets done twice.
+            var other = windows()
+            while other == nil, live(e), nowMs() - began < 600, view.lastChange <= began { try? await Task.sleep(for: .milliseconds(30)); other = windows() }
+            if let other { r = .ok("有反应，" + other) } else if view.lastChange > began { _ = await view.settle(since: began, quiet: 60, cap: 300); r = .ok("") }
         }
+        // Not over before the person has their keyboard back.
+        while acts, live(e), nowMs() - began < 1200, Input.took(pid) { try? await Task.sleep(for: .milliseconds(6)) }
+        if Input.handedBack >= began, case .ok(let m) = r, !m.hasPrefix("选了「"), !m.hasPrefix("「"), !m.hasPrefix("现在是「") || !Input.offers.isEmpty {
+            // Whoever is somewhere else keeps the keyboard. An open menu would hold it for as long as it is open.
+            let l = Input.offers
+            if let way, !l.isEmpty { stowed = Stowed(way: way, items: l) }
+            r = .ok((m.isEmpty || m.contains(Self.still) ? "" : m + "；") + (l.isEmpty ? "弹出来的东西拿走了键盘，已经还给用户。小面板里的按钮按编号点，文字用 set 填；菜单等用户不打字时再开" : "打开了菜单，里面有：\(l.prefix(40).joined(separator: "、"))。开着会占住用户的键盘，所以先收起来了" + (way == nil ? "" : "；要哪项就 click \"那一项\"")))
+        }
+        if case .key = c, case .ok(let m) = r, m.contains(Self.still) { r = .ok(m + (await Task.detached { Self.keyboard(pid) }.value)) }
         if case .zoom = c {} else if case .look = c {} else { zooms = 0 }
         switch c { case .click, .key, .type, .set, .pick, .scroll, .menu, .path, .drag, .pull, .slide, .use, .hold, .open, .find: movedAt = began; default: break }
         return r
+    }
+    /// A menu that was opened here and put away again: how to open it, the way into it, what it offered, and when.
+    private struct Stowed { let way: Way; var path: [String] = [], items: [String], at = nowMs() }
+    private enum Way { case press(AXUIElement), spot(CGPoint, AXUIElement?, on: CGWindowID, right: Bool) }
+    private var stowed: Stowed?, way: Way?
+    /// Opens the menu again and presses the entry, in one go: while it is open it holds the keyboard of the person, who is somewhere else.
+    private func fetch(_ name: String, _ m: Stowed, _ s: Snapshot, _ e: Int) async -> Outcome {
+        let pid = s.pid, want = name.folded, bare = { (t: String) in t.replacingOccurrences(of: " ▸", with: "") }
+        guard let hit = m.items.first(where: { bare($0).folded == want }) ?? { let l = m.items.filter { $0.folded.contains(want) }; return l.count == 1 ? l[0] : nil }().map(bare) else { return .fail("菜单里没有「\(name)」，有的是：\(m.items.prefix(30).joined(separator: "、"))") }
+        if let stop = await approve(Safety.label(bare(hit), role: "menuitem", app: appName()), e) { return stop }
+        // Another thing may lie there by now, and the menu would be about that one.
+        if case .spot(let p, let was?, _, _) = m.way, AX.thing(pid, p, s.windowID).map({ CFEqual($0, was) }) != true { return .fail("那里已经不是刚才的东西，重新打开菜单") }
+        guard Input.typing() > 1.5 else { return .fail("用户正在打字，菜单一开就会占住他的键盘。先做别的，或者过几秒再点") }
+        set("选择「\(bare(hit).clipped(16))」", .acting)
+        Input.fetching(700); defer { Input.fetching(0) }
+        switch m.way {
+        case .press(let x): Thread.detachNewThread { AXUIElementPerformAction(x, kAXPressAction as CFString) }
+        case .spot(let p, _, let on, let right): await hand { await Input.click(p, pid: pid, window: s.windowID, on: on, right: right) }
+        }
+        let r = await Task.detached(priority: .userInitiated) { () -> (done: Bool, more: [String]) in
+            let t = nowMs()
+            while nowMs() - t < 550 {
+                var l = Ensemble.menu(pid).map(AX.entries) ?? []
+                for step in m.path { l = l.first { AX.str($0, kAXTitleAttribute) == step }.map(AX.entries) ?? [] }
+                guard let x = l.first(where: { AX.str($0, kAXTitleAttribute) == bare(hit) }) else { usleep(12_000); continue }
+                // It leads on to another menu, which can be read without opening it.
+                let more = AX.offers(x); if !more.isEmpty { return (false, more) }
+                guard AX.bool(x, kAXEnabledAttribute) else { return (false, []) }
+                return ([.success, .cannotComplete].contains(AXUIElementPerformAction(x, kAXPressAction as CFString)), [])
+            }
+            return (false, [])
+        }.value
+        if !r.done { Input.handBack(pid) }
+        if !r.more.isEmpty { stowed = Stowed(way: m.way, path: m.path + [bare(hit)], items: r.more); return .ok("「\(bare(hit))」里有：\(r.more.prefix(30).joined(separator: "、"))。要哪项就 click \"那一项\"") }
+        return r.done ? .ok("选了「\(bare(hit))」") : .fail("「\(bare(hit))」没点成，可能现在不可用")
+    }
+    private static let still = "画面没看出变化"
+    /// A panel that takes the real keyboard as soon as it is pressed into, while the person is somewhere else.
+    private static let theirs = "没有做：这个小面板一碰就会把键盘从用户手里拿走，而用户正在用别的应用。里面的按钮按编号点，文字用 set 填；一定要直接点或按键，就先 front"
+    private func seizes(_ p: CGPoint, _ s: Snapshot, on: CGWindowID = 0) -> Bool { Input.grabs(Input.spot(p, pid: s.pid, fallback: s.windowID, on: on).home, s.pid) }
+    /// After a key that changed nothing to be seen: where the keyboard is, as far as the app says.
+    nonisolated private static func keyboard(_ pid: pid_t) -> String {
+        let a = AX.app(pid); var v: CFTypeRef?
+        if AXUIElementCopyAttributeValue(a, kAXRoleAttribute as CFString, &v) == .cannotComplete { return "。这个应用此刻不回应，可能在忙或卡住了" }
+        guard let f = AX.elem(a, kAXFocusedUIElementAttribute), ["AXTextField", "AXTextArea", "AXComboBox"].contains(AX.str(f, kAXRoleAttribute)) else { return "。键盘不在输入框里" }
+        return "。键盘在输入框\([kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].map { AX.str(f, $0) }.first { !$0.isEmpty }.map { "「\($0.oneLine.clipped(20))」" } ?? "")里"
     }
     private func perform(_ c: Command, _ s: Snapshot, _ crop: CGRect, _ e: Int) async -> Outcome {
         let pid = target, at = nowMs()
@@ -1905,6 +2030,8 @@ import Vision
         }
         switch c {
         case .click(let p, let n, let right):
+            if case .text(let t) = p, n == 1, !right, let m = stowed, nowMs() - m.at < 60_000, m.items.contains(where: { $0.folded.contains(t.folded) }) { stowed = nil; return await fetch(t, m, s, e) }
+            stowed = nil
             var pt: CGPoint, el: Elem?
             switch await locate(p, s, crop) { case .none(let why): return .fail(why); case .spot(let a, let b): (pt, el) = (a, b) }
             // Named controls are pressed wherever they are. A bare spot is only as good as the picture it was read from.
@@ -1945,34 +2072,41 @@ import Vision
             if verdict == .ok { posted = "" }
             set("点击\(label.isEmpty ? "" : "「\(label.clipped(14))」")", .acting)
             ui?.cursor(to: pt, label: label.clipped(14), tap: true)
-            var how = "点击"
-            var pressed = false
+            var pressed = false, hit: CGWindowID = 0
             // A link says where it leads. The page it is on stays in view until the next one is there, and would be taken for it.
             let from = mission == nil && !right && Safety.isBrowser(appName()) ? await address(pid) : nil
             let leads = el.flatMap { $0.role == "link" ? AX.attr($0.ref, "AXURL") as? URL : nil }.map { u in ["http", "https"].contains(u.scheme ?? "") && from.map { !Self.same(u, $0) } ?? true } ?? false
             // A press through accessibility knows nothing of the keys held down meanwhile.
-            if let el, !right, Input.mods.isEmpty, n <= 1 || el.role == "button" { pressed = await press(el, n) }
-            if !pressed { how = "坐标点击"; await hand {
-                guard let t = prey else { await Input.click(pt, pid: pid, window: s.windowID, count: n, right: right); return }
+            if let el, !right, Input.mods.isEmpty, n <= 1 || el.role == "button" { pressed = await press(el, n); if pressed { way = .press(el.ref) } }
+            // A named control is in a window of its own accord; a bare spot is whatever the picture shows there.
+            let on = pressed ? 0 : el.map { AX.windowID($0.ref) } ?? 0
+            if !pressed, seizes(pt, s, on: on) { return .fail(Self.theirs) }
+            if !pressed { way = .spot(pt, el?.ref ?? AX.thing(pid, pt, s.windowID), on: on, right: right) }
+            if !pressed { await hand {
+                guard let t = prey else { hit = await Input.click(pt, pid: pid, window: s.windowID, on: on, count: n, right: right); return }
                 let plain = pt; chased += 1
-                await Input.click(pt, pid: pid, window: s.windowID, count: n, right: right) { [weak self] in await self?.pursue(t.look, from: t.at, off: t.off) ?? (plain, .zero) }
+                hit = await Input.click(pt, pid: pid, window: s.windowID, count: n, right: right) { [weak self] in await self?.pursue(t.look, from: t.at, off: t.off) ?? (plain, .zero) }
             } }
+            // The app itself says that this field has the keyboard now: nothing needs to be seen for that.
+            let ready = pressed && ["field", "textarea", "search"].contains(role)
             if mission != nil {
                 var worked = await answers(was, at: q, within: 190)
                 // The answer may show somewhere else: a neighbour, a counter, a piece on the other side.
                 // Only where nothing moves by itself; elsewhere a change far away says nothing about this click.
                 if !worked, calm, let was { let t = nowMs(), busy = restless(); while live(e), nowMs() - t < 230, !worked { try? await Task.sleep(for: .milliseconds(24)); if let n = small() { worked = !Effects.changed(was, n).subtracting(busy).isEmpty } } }
-                rut.note(q, worked: worked, now: nowMs(), look: was)
-                if worked, let now = small() { inHand = (q, now); heard = (q, nowMs()) }
+                rut.note(q, worked: worked || ready, now: nowMs(), look: was)
+                if worked, let now = small() { inHand = (q, now); if hit != 0 { heard = (q, nowMs(), hit) } }
                 if worked {
                     // Whether to have such things picked up on sight is for the model to say; here is what it needs to know.
                     try? await Task.sleep(for: .milliseconds(80))
                     if let was, let now = small(), let v = Reflex.vanished(was, now, near: q, reach: Int(34 * Double(was.w) / Double(max(1, crop.width)))), Reflex.pickedUp(was, now, v) { return .ok("有反应，点到的东西消失了") }
                     return .ok("有反应")
                 }
+                if ready { return .ok("键盘在这里了") }
                 let n = rut.misses(q)
-                // That the click arrived is known from an earlier one that did something; without saying so, silence reads as a dead window.
-                let came = heard.map { nowMs() - $0.at < 90_000 && hypot($0.p.x - q.x, $0.p.y - q.y) > 0.03 ? "。这个窗口收得到点击：\(max(1, Int((nowMs() - $0.at) / 1000))) 秒前点 (\(Int($0.p.x * 1000)), \(Int($0.p.y * 1000))) 有反应" : "" } ?? ""
+                // That clicks arrive is known from an earlier one that did something in this very window; without saying so, silence reads as a dead window.
+                // A control that was pressed by name says nothing about clicks.
+                let came = heard.map { hit == $0.window && nowMs() - $0.at < 90_000 && hypot($0.p.x - q.x, $0.p.y - q.y) > 0.03 ? "。这个窗口收得到点击：\(max(1, Int((nowMs() - $0.at) / 1000))) 秒前点 (\(Int($0.p.x * 1000)), \(Int($0.p.y * 1000))) 有反应" : "" } ?? ""
                 let been = rut.spots.suffix(5).map { "(\(Int($0.at.x * 1000)), \(Int($0.at.y * 1000)))" }
                 return .ok((n > 1 ? "没有反应（这里连着第 \(n) 次）" : "没有反应") + came + (n > 2 && rut.spots.count <= 5 ? "。到现在一共只点过 \(been.count) 个地方：\(been.joined(separator: "、"))" : ""))
             }
@@ -1995,7 +2129,7 @@ import Vision
                 if moved, let now = small() { inHand = (q, now) }
             }
             if had, let s = handed(pid) { return .ok(s) }
-            return moved ? .ok("") : .ok("\(how)已送达，画面没看出变化")
+            return moved ? .ok("") : .ok(ready ? "键盘在这里了" : "点了，" + Self.still)
 
         case .pick(let n, let t):
             guard let el = s.elems.first(where: { $0.id == n }) else { return .fail("没有这个编号") }
@@ -2019,9 +2153,10 @@ import Vision
             return await fill(el, t, s, e)
 
         case .type(let t):
+            await listen(pid, s.windowID, only: true)
             draft = t; desk = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute).flatMap { ["AXTextField", "AXTextArea", "AXComboBox"].contains(AX.str($0, kAXRoleAttribute)) && !["AXSearchField", "AXSecureTextField"].contains(AX.str($0, kAXSubroleAttribute)) ? $0 : nil }
             // A line break in typed text is a Return.
-            if t.contains("\n") { var sc = await scene(pid, s); sc.draft = t; sc.fresh = true; if let stop = await approve(Safety.enter(sc), e) { return stop } }
+            if t.contains("\n") { var (sc, beside) = await scene(pid, s); sc.draft = t; sc.fresh = true; if let stop = await both(Safety.enter(sc), beside, e) { return stop } }
             set("输入「\(t.oneLine.clipped(16))」", .acting)
             let f = AX.elem(AX.app(pid), kAXFocusedUIElementAttribute)
             if let f {
@@ -2035,7 +2170,7 @@ import Vision
                     }
                 }
             }
-            await Input.focusQuietly(pid, s.windowID)
+            await listen(pid, s.windowID)
             await Input.text(t, pid: pid) { [weak self] in self?.live(e) ?? false }
             let moved = await view.settle(since: at, quiet: 60, cap: 500)
             // The system may have changed a letter on the way in: a capital at the start, a curly quote. What was asked for is what must stand there.
@@ -2050,31 +2185,31 @@ import Vision
         case .key(let ks):
             let had = !draft.isEmpty && field(pid)?.contains(draft.prefix(12)) == true
             if ks.contains(where: { $0.lowercased().contains("cmd+v") }) { posted = "" }
+            // Meant for the field just filled in, but its panel must not have the keyboard: they would end up somewhere else.
+            if let desk, Input.grabs(AX.windowID(desk), pid) { return .fail(Self.theirs) }
             for k in ks {
                 guard live(e), let ch = Input.chord(k) else { return .fail("按键无效") }
-                let sc = Safety.needsScene(ch) ? await scene(pid, s) : Safety.Scene(app: appName())
                 if unsent, ["return", "enter"].contains(ch.key) { return .fail("用户刚才没有同意发送，换个按键也不行。写 done，说清楚没有发") }
-                if let stop = await approve(Safety.key(ch, sc), e) { return stop }
+                if let stop = await gate(ch, s, e) { return stop }
                 set("按 \(k)", .acting)
-                // The menu comes after a sheet that lies on top, and does not know the system's own windows at all; an item that is greyed out takes a press without doing anything.
-                if ch.flags.contains(.maskCommand), let item = await Task.detached(operation: { Input.hears(pid) == pid && !(AX.mainWindow(pid).map { !CFEqual(AX.over($0), $0) } ?? false) ? AX.menuItem(pid, char: ch.key, mods: ch.flags) : nil }).value, AX.bool(item, kAXEnabledAttribute) {
-                    if let stop = await approve(Safety.label(AX.str(item, kAXTitleAttribute), role: "menuitem", app: appName()), e) { return stop }
-                    if [.success, .cannotComplete].contains(AXUIElementPerformAction(item, kAXPressAction as CFString)) { continue }
-                }
-                await Input.focusQuietly(pid, s.windowID)
+                await listen(pid, s.windowID)
+                // The app itself knows whose shortcut it is: the page's, the window's or the menu's. Only one that does not take itself for active leaves its menu deaf.
+                if ch.flags.contains(.maskCommand), await Task.detached(operation: { () -> Bool in
+                    guard !AX.bool(AX.app(pid), kAXFrontmostAttribute), Input.hears(pid) == pid, let i = AX.menuItem(pid, char: ch.key, mods: ch.flags), AX.bool(i, kAXEnabledAttribute) else { return false }
+                    return [.success, .cannotComplete].contains(AXUIElementPerformAction(i, kAXPressAction as CFString))
+                }).value { continue }
                 await Input.key(ch, pid: pid)
                 if ks.count > 1 { try? await Task.sleep(for: .milliseconds(18)) }
             }
             let moved = await view.settle(since: at, quiet: 60, cap: 450)
             // The words have left the field: they are on their way, whatever buttons the page shows now.
             if had, ks.last.flatMap(Input.chord)?.key == "return", let s = handed(pid) { return .ok(s) }
-            return moved ? .ok("") : .ok("按键已送达，画面没看出变化")
+            return moved ? .ok("") : .ok("按了，" + Self.still)
 
         case .hold(let k, let ms):
             guard let ch = Input.chord(k) else { return .fail("按键无效") }
-            let sc = Safety.needsScene(ch) ? await scene(pid, s) : Safety.Scene(app: appName())
-            if let stop = await approve(Safety.key(ch, sc), e) { return stop }
-            await Input.focusQuietly(pid, s.windowID)
+            if let stop = await gate(ch, s, e) { return stop }
+            await listen(pid, s.windowID)
             await Input.key(ch, pid: pid, holdMs: ms)
             return .ok("")
 
@@ -2097,12 +2232,13 @@ import Vision
             for st in strokes {
                 if !live(e) { return .fail("已停止") }
                 let pts = stride(from: 0, to: st.count - 1, by: 2).map { CGPoint(x: crop.minX + crop.width * st[$0] / 1000, y: crop.minY + crop.height * st[$0 + 1] / 1000) }
+                if seizes(pts[0], s) { return .fail(Self.theirs) }
                 ui?.cursor(to: pts[0], label: "", tap: false)
                 await Input.stroke(pts, pid: pid, window: s.windowID) { [weak self] in self?.live(e) ?? false }
                 ui?.cursor(to: pts[pts.count - 1], label: "", tap: false)
             }
             let moved = await view.settle(since: at, quiet: 60, cap: 400)
-            return moved ? .ok("") : .ok("画面没看出变化")
+            return moved ? .ok("") : .ok(Self.still)
 
         case .drag(let a, let b):
             if Safety.isHumanCheck(s.lines) { return .fail("这是人机验证，只能由用户自己拖。用 ask 请他完成，完成后再继续") }
@@ -2157,8 +2293,9 @@ import Vision
             return .ok("停满了")
         case .waitText(let t):
             set("等「\(t.clipped(12))」出现", .waiting)
+            let chosen = targetWindow
             while live(e), nowMs() - at < 10_000 {
-                let l = await Task.detached { AX.snapshot(pid: pid, budgetMs: 250) }.value
+                let l = await Task.detached { AX.snapshot(pid: pid, preferred: chosen, budgetMs: 250) }.value
                 if l.lines.contains(where: { $0.folded.contains(t.folded) }) { return .stop("「\(t)」出现了") }
                 try? await Task.sleep(for: .milliseconds(180))
             }
@@ -2288,7 +2425,7 @@ import Vision
             // One more row to those already chosen: said to the list itself, which works wherever its window is.
             if f == .maskCommand, case .click(let p, 1, false) = inner, case .spot(_, let el?) = await locate(p, s, crop), el.role == "row", await Task.detached(operation: { AX.also(el.ref) }).value { set("加选「\(el.name.clipped(14))」", .acting); return .ok("加选上了") }
             var r = Outcome.fail("没有执行")
-            await Input.focusQuietly(pid, s.windowID)
+            await listen(pid, s.windowID)
             await Input.holding(f, pid: pid) { r = await perform(inner, s, crop, e) }
             return r
         case .tap(let p, let b, let n, let ms):
@@ -2298,21 +2435,23 @@ import Vision
             var (name, role) = (el?.name ?? "", el?.role ?? "")
             if p.byWords, el == nil { (name, role) = (readText, "button") } else if el == nil { (name, role) = await under(pt, pid, crop) }
             if let stop = await approve(Safety.label(name, role: role, app: appName()), e) { return stop }
+            if seizes(pt, s) { return .fail(Self.theirs) }
+            if b < 2 { way = .spot(pt, el?.ref ?? AX.thing(pid, pt, s.windowID), on: 0, right: b == 1) }
             set(ms > 100 ? "长按" : "点击", .acting); ui?.cursor(to: pt, label: name.clipped(14), tap: true)
             await hand { await Input.tap(pt, button: b, count: n, ms: ms, pid: pid, window: s.windowID) }
-            return await view.settle(since: at, quiet: 45, cap: 420) ? .ok("") : .ok("点击已送达，画面没看出变化")
+            return await view.settle(since: at, quiet: 45, cap: 420) ? .ok("") : .ok("点了，" + Self.still)
         case .hover(let p, let ms):
             let pt: CGPoint
             switch await locate(p, s, crop) { case .none(let why): return .fail(why); case .spot(let a, _): pt = a }
             ui?.cursor(to: pt, label: "", tap: false)
             await hand { await Input.hover(pt, ms: ms, pid: pid, window: s.windowID) }
-            return await view.settle(since: at, quiet: 45, cap: 160) ? .ok("") : .ok("移过去了，画面没看出变化")
+            return await view.settle(since: at, quiet: 45, cap: 160) ? .ok("") : .ok("移过去了，" + Self.still)
         case .together(let ks, let ms):
-            for k in ks { if let ch = Input.chord(k), let stop = await approve(Safety.key(ch, Safety.needsScene(ch) ? await scene(pid, s) : Safety.Scene(app: appName())), e) { return stop } }
-            await Input.focusQuietly(pid, s.windowID); await Input.together(ks, ms: ms, pid: pid); return .ok("")
+            for k in ks { if let ch = Input.chord(k), let stop = await gate(ch, s, e) { return stop } }
+            await listen(pid, s.windowID); await Input.together(ks, ms: ms, pid: pid); return .ok("")
         case .press(let ks):
-            for k in ks { if let ch = Input.chord(k), let stop = await approve(Safety.key(ch, Safety.needsScene(ch) ? await scene(pid, s) : Safety.Scene(app: appName())), e) { return stop } }
-            await Input.focusQuietly(pid, s.windowID); for k in ks { Input.press(k, true, pid: pid) }
+            for k in ks { if let ch = Input.chord(k), let stop = await gate(ch, s, e) { return stop } }
+            await listen(pid, s.windowID); for k in ks { Input.press(k, true, pid: pid) }
             return .ok("按住了：\(Input.held.joined(separator: "、"))")
         case .release(let ks):
             if ks.isEmpty { Input.releaseAll() } else { for k in ks { Input.press(k, false, pid: pid) } }
@@ -2322,6 +2461,7 @@ import Vision
             switch await locate(p, s, crop) { case .none(let why): return .fail(why); case .spot(let a, let x): (pt, el) = (a, x) }
             var (name, role) = (el?.name ?? "", el?.role ?? ""); if el == nil { (name, role) = await under(pt, pid, crop) }
             if let stop = await approve(Safety.label(name, role: role, app: appName()), e) { return stop }
+            if seizes(pt, s) { return .fail(Self.theirs) }
             await Input.grab(pt, pid: pid, window: s.windowID); return .ok("鼠标按住了")
         case .letGo(let p):
             var pt: CGPoint?; if let p { switch await locate(p, s, crop) { case .none(let why): return .fail(why); case .spot(let a, _): pt = a } }
@@ -2618,14 +2758,14 @@ import Vision
     }
     private func under(_ p: CGPoint, _ pid: pid_t, _ crop: CGRect, sharp: Bool = false, drawn: Bool = false) async -> (String, String) {
         let view = self.view, q = CGPoint(x: (p.x - crop.minX) / max(1, crop.width), y: (p.y - crop.minY) / max(1, crop.height))
-        let began = nowMs()
-        if sharp, let r = await Task.detached(priority: .userInitiated, operation: { Self.control(p, pid) }).value { return r }
+        let began = nowMs(), wid = await handsOn(pid)
+        if sharp, let r = await Task.detached(priority: .userInitiated, operation: { Self.control(p, pid, wid) }).value { return r }
         if drawn { return ("", "button") }
         let now = view.frame().flatMap { Reflex.small($0.0) }
         // The same unchanged spot keeps its name; games click the same places over and over.
         if let now, let hit = known.first(where: { $0.pid == pid && hypot($0.at.x - q.x, $0.at.y - q.y) < 0.006 && !Reflex.differs($0.look, now, at: q, radius: sharp ? 9 : 6, over: sharp ? 1 : 4) }) { return (hit.name, "button") }
         let r = await Task.detached { () -> (String, String) in
-            if !sharp, let r = Self.control(p, pid) { return r }
+            if !sharp, let r = Self.control(p, pid, wid) { return r }
             guard let shot = await view.shot(pid: pid, crop: crop) else { return ("", "") }
             // The picture is stretched to a fixed height, so across and down have scales of their own.
             let k = shot.size.width / max(1, crop.width), v = shot.size.height / max(1, crop.height)
@@ -2648,9 +2788,8 @@ import Vision
         return r
     }
     /// What accessibility says is at a place, if it describes a real control.
-    nonisolated private static func control(_ p: CGPoint, _ pid: pid_t) -> (String, String)? {
-        var e: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(AX.app(pid), Float(p.x), Float(p.y), &e) == .success, let e else { return nil }
+    nonisolated private static func control(_ p: CGPoint, _ pid: pid_t, _ window: CGWindowID) -> (String, String)? {
+        guard let e = AX.thing(pid, p, window) else { return nil }
         let role = AX.str(e, kAXRoleAttribute)
         if ["AXTextArea", "AXTextField", "AXSearchField", "AXRow", "AXCell"].contains(role) { return ("", "text") }
         guard ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXDisclosureTriangle", "AXStaticText"].contains(role) else { return nil }
@@ -2659,10 +2798,18 @@ import Vision
     }
     private var known: [(pid: pid_t, at: CGPoint, look: Reflex.Small, name: String)] = []
 
+    /// The keyboard goes to a field together with the window it is in. A field that is ready in a window without the keyboard hears nothing.
+    private func focus(_ el: Elem) async -> Bool {
+        let pid = target
+        func turn() async -> (ok: Bool, home: CGWindowID) { await Task.detached(priority: .userInitiated) { let ok = AXUIElementSetAttributeValue(el.ref, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success, w = AX.windowID(el.ref); return (ok, !ok || w == 0 || AX.ears(pid) == w || Ensemble.owner(w) != pid ? 0 : w) }.value }
+        let t = await turn(); guard t.home != 0 else { return t.ok }
+        if Input.grabs(t.home, pid) { return false }
+        await Input.focusQuietly(pid, t.home); return await turn().home == 0
+    }
     private func press(_ el: Elem, _ n: Int) async -> Bool {
-        await Task.detached(priority: .userInitiated) {
+        if ["field", "textarea", "search"].contains(el.role) { return await focus(el) }
+        return await Task.detached(priority: .userInitiated) {
             let a = AX.actions(el.ref)
-            if ["field", "textarea", "search"].contains(el.role) { return AXUIElementSetAttributeValue(el.ref, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success }
             if el.role == "row", !a.contains(kAXPressAction) {
                 if AX.settable(el.ref, kAXSelectedAttribute) { return AXUIElementSetAttributeValue(el.ref, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success }
                 return false
@@ -2683,14 +2830,23 @@ import Vision
         let pid = target, want = t.folded
         func value() -> String { (AX.attr(el.ref, kAXValueAttribute) as? String) ?? "" }
         if value().folded == want { return .ok("本来就是「\(t)」") }
+        let at = nowMs(); Input.fetching(900)
         let (hit, seen) = await Task.detached(priority: .userInitiated) { () -> (Bool, [String]) in
             // The press only returns after the menu closes, so it must not block the search for the entry.
             Thread.detachNewThread { AXUIElementPerformAction(el.ref, kAXPressAction as CFString) }
             var names: [String] = []
             let t0 = nowMs()
             while nowMs() - t0 < 1500 {
-                usleep(40_000)
+                usleep(20_000)
                 let app = AX.app(pid)
+                // The system's own menu is found at once, and need not stay open for longer than that.
+                if let open = Ensemble.menu(pid) {
+                    let l = AX.entries(of: open).map { ($0, AX.str($0, kAXTitleAttribute)) }; names = l.map(\.1).filter { !$0.isEmpty }
+                    if let m = l.first(where: { $0.1.folded == want }) ?? l.first(where: { $0.1.folded.contains(want) }) {
+                        if m.1.folded != want, Safety.label(m.1, role: "menuitem", app: "") != .ok { return (false, names) }
+                        return ([.success, .cannotComplete].contains(AXUIElementPerformAction(m.0, kAXPressAction as CFString)), names)
+                    }
+                }
                 var queue = AX.elems(el.ref, kAXChildrenAttribute) + AX.elems(app, kAXChildrenAttribute).filter { AX.str($0, kAXRoleAttribute) != "AXMenuBar" && !CFEqual($0, s.window ?? app) }
                 if let f = AX.elem(app, kAXFocusedUIElementAttribute) { queue.append(f); if let p = AX.elem(f, kAXParentAttribute) { queue.append(p) } }
                 var items: [(AXUIElement, String)] = [], n = 0
@@ -2712,8 +2868,13 @@ import Vision
             }
             return (false, names)
         }.value
+        Input.fetching(0)
         for _ in 0..<12 { if value().folded == want { return .ok("现在是「\(value())」") }; try? await Task.sleep(for: .milliseconds(25)) }
+        // Pressed, and there is nothing that could show it: a menu, not a choice that stays. Doing more would do it twice.
+        if hit, value().isEmpty { return .ok("选了「\(t)」") }
         Trace.shared.log("pick_fallback", ["hit": hit, "seen": seen.prefix(12).joined(separator: "|"), "now": value()])
+        // The menu is gone again: letters would land in whatever lies behind it.
+        if Input.handedBack >= at { return .fail("没选上，现在是「\(value())」。可选：\((seen.isEmpty ? Input.offers : Array(seen)).prefix(20).joined(separator: "、"))") }
         await Input.text(t, pid: pid) { [weak self] in self?.live(e) ?? false }
         if let r = Input.chord("return") { await Input.key(r, pid: pid) }
         for _ in 0..<12 { if value().folded == want { return .ok("现在是「\(value())」") }; try? await Task.sleep(for: .milliseconds(25)) }
@@ -2722,19 +2883,19 @@ import Vision
     }
 
     private func fill(_ el: Elem, _ t: String, _ s: Snapshot, _ e: Int) async -> Outcome {
-        let pid = target
+        let pid = target, f = await focus(el)
         let (ok, why) = await Task.detached(priority: .userInitiated) { () -> (Bool, String) in
-            let f = AXUIElementSetAttributeValue(el.ref, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             let can = AX.settable(el.ref, kAXValueAttribute)
             let r = AXUIElementSetAttributeValue(el.ref, kAXValueAttribute as CFString, t as CFString)
             for _ in 0..<10 { if AX.str(el.ref, kAXValueAttribute).folded == t.folded { return (true, "") }; usleep(15_000) }
-            return (false, "focus=\(f.rawValue) can=\(can) set=\(r.rawValue) now=\(AX.str(el.ref, kAXValueAttribute).count)")
+            return (false, "focus=\(f) can=\(can) set=\(r.rawValue) now=\(AX.str(el.ref, kAXValueAttribute).count)")
         }.value
         if !ok { Trace.shared.log("fill_fallback", ["why": why, "role": el.role]) }
         if ok { return .ok("已填入") }
+        if Input.grabs(AX.windowID(el.ref), pid) { return .fail(Self.theirs) }
         // Editors that ignore AXValue: focus, select all, type.
         let at = nowMs()
-        await Input.click(CGPoint(x: el.frame.midX, y: el.frame.midY), pid: pid, window: s.windowID)
+        await Input.click(CGPoint(x: el.frame.midX, y: el.frame.midY), pid: pid, window: s.windowID, on: AX.windowID(el.ref))
         if !el.value.isEmpty, let all = Input.chord("cmd+a") { await Input.key(all, pid: pid) }
         await Input.text(t, pid: pid) { [weak self] in self?.live(e) ?? false }
         let moved = await view.settle(since: at, quiet: 60, cap: 500)
@@ -2794,7 +2955,7 @@ import Vision
         _ = await Task.detached { AX.wake(pid) }.value
         while live(e), nowMs() - t0 < 9000 {
             if let a = await Task.detached(operation: { AX.mainWindow(pid).map { LiveView.area(pid: pid, window: $0) } }).value, a.crop.width > 60 {
-                await view.follow(pid: pid, crop: a.crop, solo: a.solo)
+                await view.follow(pid: pid, a)
                 if isURL {
                     // Leave the old page first, then wait for the new one to load.
                     try? await Task.sleep(for: .milliseconds(220))
@@ -2860,6 +3021,7 @@ import Vision
         return app.isEmpty ? nil : (app, String(t.lastIndex(of: "」").map { t[..<$0] } ?? t))
     }
     private func pick(_ raw: String) async -> Outcome {
+        Ensemble.drop()
         if let (n, t) = Self.split(raw), let r = Apps.running(n), !Prefs.isHidden(r) {
             let pid = r.processIdentifier, q = t.folded
             let hit = await Task.detached { q.isEmpty ? nil : AX.elems(AX.app(pid), kAXWindowsAttribute).first { AX.str($0, kAXTitleAttribute).folded.contains(q) } }.value

@@ -38,7 +38,7 @@ enum Effects {
     /// In a few words, for the model. `busy` squares were already changing by themselves.
     static func say(_ a: Small, _ b: Small, busy: Set<Int>) -> String {
         let s = changed(a, b).subtracting(busy)
-        if s.isEmpty { return busy.count > 6 ? "除了本来就在动的地方，没有别的变化" : "画面没有任何变化" }
+        if s.isEmpty { return busy.count > 6 ? "除了本来就在动的地方，没有别的变化" : "画面没看出变化" }
         if share(s, a) > 0.55 { return "整个画面都变了" }
         let b = boxes(s, a)
         return "变化在 " + b.prefix(3).map { r in "(\(Int(r.midX)),\(Int(r.midY)))" + (r.width * r.height > 60_000 ? "一大片" : r.width * r.height < 6000 ? "一小块" : "一块") }.joined(separator: "、") + (b.count > 3 ? " 等 \(b.count) 处" : "")
