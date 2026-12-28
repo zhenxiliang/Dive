@@ -597,6 +597,31 @@ enum SelfTest {
             b = Matters(d, before: old); t(b.open.first?.goal == "旧的那件" && b.open.first?.left == [2] && !FileManager.default.fileExists(atPath: old.path), "以前版本没做完的那件接过来")
             b.save(m); b.clear(); t(!FileManager.default.fileExists(atPath: d.path) && b.books.isEmpty, "一次全清")
         }
+        // 只画在图上、控件里没有的字
+        do {
+            func t(_ ok: Bool, _ what: String) { n += 1; if !ok { bad.append("✗ " + what) } }
+            func p(_ s: String, _ x: Double, _ y: Double, _ w: Double? = nil) -> Print.Piece { .init(text: s, box: CGRect(x: x, y: y, width: w ?? Double(s.count) * 20, height: 20)) }
+            let table = [("品名", "单价", "数量"), ("灯罩", "268", "12"), ("花盆", "", "340"), ("书挡", "415", "3"), ("坐垫", "132", "57")].enumerated().flatMap { i, r in [(r.0, 40.0), (r.1, 340.0), (r.2, 700.0)].filter { !$0.0.isEmpty }.map { p($0.0, $0.1, 40 + Double(i) * 44) } }
+            func say(_ l: [Print.Piece]) -> [String] { Print.lines(Print.rows(l), 1000) }
+            t(say(table)[2] == "花盆 @60｜340 @730" && say(table).count == 5, "同一行放在一起，空着的格子看得出来 \(say(table))")
+            for k in [0.03, -0.045] { t(Print.rows(table.map { q in var q = q; q.box.origin.y += k * q.box.midX; return q }).map { $0.map(\.text) } == Print.rows(table).map { $0.map(\.text) }, "拍歪了的先扶正 \(k)") }
+            t(Print.rows([p("合计", 0, 0), p("Net", 45, 1), p("total", 110, 0), p("8,100", 600, 2)]).first?.map(\.text) == ["合计Net total", "8,100"], "一行断成几块的接起来")
+            let told = Print.told([p("上半年会议纪要第三稿", 0, 0), p("上半年会议纪耍第三稿", 0, 40), p("合计 6800", 0, 80), p("合计 6300", 0, 120)], ["#1 row \"上半年会议纪要第三稿\" @5,5", "  文字 \"合计 6800\""]).map(\.told); t(told == [true, true, true, false], "控件里有的不重存，数字差一位就算没有 \(told)")
+            for (l, yes) in [([p("工号", 0, 0), p("K20", 200, 0), p("密码", 0, 60)], true), ([p("Password", 0, 0), p("••••", 200, 0)], true), ([p("Forgot your password?", 0, 0)], true), ([p("请拖动滑块完成拼图", 0, 0)], true), ([p("门锁密码 4821，每周更换", 0, 0)], false), ([p("密码", 0, 0), p("每周一更换", 200, 0)], false), ([p("修改密码", 0, 0), p("退出", 0, 60)], false)] { t(Print.secret(Print.rows(l)) == yes, "画出来的密码框和验证 \(l.map(\.text)) \(yes)") }
+            let long = "告诉她我八点到，别等我吃饭，钥匙在花盆底下", bubble = [p("告诉她我八点到.别等", 500, 0), p("我吃饭，钥是在花盆", 500, 26), p("底下", 500, 52), p("底下那层是谁家的", 40, 120), p("好的，订金1200", 40, 160)]
+            let hid = Print.veil(Print.rows(bubble), [long, "好的"]).joined().map(\.text).joined(separator: "|"); t(!hid.contains("八点") && !hid.contains("吃饭") && !hid.contains("花盆") && hid.contains("底下那层是谁家的") && hid.contains("[2 字]，订金1200"), "发过的话在图上折了行、认错了字也只记字数 \(hid)")
+            t(Print.veil([[p("合计 6800 元", 0, 0)]], ["6900", "13800001234"])[0][0].text == "合计 6800 元", "差一位的不是同一个数")
+            let old = ["甲甲甲甲甲", "乙乙乙乙乙", "=丙丙丙丙", "丁丁丁丁丁"], now = ["甲甲甲甲甲", "乙乙乙乙乙", "新的一行", "=丙丙丙丙", "丁丁丁丁丁", "=1+1"]; t(Matters.unpack(Matters.pack(now, old), old) == now && Matters.pack(old, old).count == 1, "只存不一样的，读回来一字不差 \(Matters.pack(now, old))")
+            let d = FileManager.default.temporaryDirectory.appendingPathComponent("dive-print-\(getpid())"); defer { try? FileManager.default.removeItem(at: d) }
+            func disk() -> String { ((try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []).compactMap { try? String(contentsOf: $0, encoding: .utf8) }.joined() }
+            let b = Matters(d), m = b.begin("看几份东西"); b.took(long, message: true); b.save(m)
+            func add(_ i: Int, _ title: String, _ l: [Print.Piece], hush: Bool = false) { b.add(.init(n: i, id: "local.desk", app: "看图", title: title, screen: "[控件]\n#1 button \"关闭\" @5,5"), [], to: m, picture: Task { Print.Page(rows: Print.rows(l), width: 1000, hush: hush) }) }
+            add(1, "北岸.pdf", [p("报价单", 300, 0), p("含税 9120 元", 40, 60), p("电话里先报的是 8650 元", 40, 100)]); add(2, "南坡.pdf", [p("报价单", 300, 0), p("含税 7700 元", 40, 60), p("电话里没有报价", 40, 100)]); add(3, "表", table); add(4, "登录", [p("云仓后台", 0, 0)], hush: true); add(5, "聊天", bubble)
+            let a = await b.recall(nil, nil, "北岸 电话"), c = await b.recall(nil, nil, "花盆 数量"), one = await b.recall(1, 1, ""), four = await b.recall(1, 4, "")
+            t(a.split(separator: "\n").dropFirst().first.map { $0.hasPrefix("1:1（") && $0.contains("8650") && $0.contains("图上的字") } == true, "名字在标题里、数在正文里，一起问也翻得到 \(a.clipped(300))"); t(c.contains("品名 @60｜单价 @360｜数量 @720") && c.contains("花盆 @60｜340 @730"), "表里的一行带着表头 \(c.clipped(300))"); t(one.contains("[图上的字]") && one.contains("8650"), "整轮打开也有"); t(!four.contains("云仓") && !disk().contains("云仓") && !disk().contains("登录"), "画面上有密码框的整轮不留")
+            t(!disk().contains("八点") && !disk().contains("花盆底下") && disk().contains("订金1200"), "图上认出的也不留发过的话"); let again = Matters(d); let r = await again.recall(1, 2, ""); t(r.contains("7700") && r.contains("关闭"), "重启后读得回来 \(r.clipped(200))")
+            b.add(.init(n: 6, id: "local.desk", app: "看图", title: "晚到"), [], to: m, picture: Task { try? await Task.sleep(for: .milliseconds(80)); return Print.Page(rows: [[p("迟来的字", 0, 0)]], width: 1000) }); b.clear(); try? await Task.sleep(for: .milliseconds(250)); t(disk().isEmpty, "清空以后才认完的也不留")
+        }
         // The microphone is shared; only who began when is remembered.
         do {
             func t(_ ok: Bool, _ what: String) { n += 1; if !ok { bad.append("✗ " + what) } }

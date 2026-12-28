@@ -3,7 +3,13 @@ import CoreImage
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 
-struct Shot { let jpeg: Data; let crop: CGRect; let size: CGSize; var look: Reflex.Small?; var at = 0.0 }
+struct Shot { let jpeg: Data; let crop: CGRect; let size: CGSize; var look: Reflex.Small?; var at = 0.0; var still: Still? }
+/// The very frame a picture was made from. Whoever wants to read it takes it, and then it is gone: it is large.
+final class Still: @unchecked Sendable {
+    private let lock = NSLock(); private var pb: CVPixelBuffer?
+    init?(_ b: CVPixelBuffer) { guard let c = Print.copy(b) else { return nil }; pb = c }
+    func take() -> CVPixelBuffer? { lock.withLock { defer { pb = nil }; return pb } }
+}
 
 /// Keeps a change-gated live view of the target app's window, so the newest frame is
 /// already in memory when a decision is needed. Other apps are blacked out by the filter.
@@ -17,6 +23,8 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
     private var crop: CGRect = .zero
     private var generation = 0
     private var solo: CGWindowID = 0
+    /// What the stream looks through, and where its corner is.
+    private var lens: (f: SCContentFilter, at: CGPoint)?
     private(set) var lastChange = 0.0
     private(set) var frames = 0
     private static let ci = CIContext(options: [.cacheIntermediates: false])
@@ -131,9 +139,9 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
                 // further down is taken for lying lower than it does. So it is taken as it is, and stretched when it is looked at.
                 let c = Self.config(crop, crop); c.sourceRect = .zero; c.includeChildWindows = false
                 let k = min(CGFloat(c.width) / crop.width, CGFloat(c.height) / crop.height); c.width = max(2, Int((crop.width * k).rounded())); c.height = max(2, Int((crop.height * k).rounded()))
-                let st = SCStream(filter: SCContentFilter(desktopIndependentWindow: w), configuration: c, delegate: self)
+                let f = SCContentFilter(desktopIndependentWindow: w), st = SCStream(filter: f, configuration: c, delegate: self)
                 try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
-                lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = solo; buffer = nil; strip = [] }
+                lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = solo; lens = (f, w.frame.origin); buffer = nil; strip = [] }
                 try await st.startCapture()
                 return
             }
@@ -147,14 +155,14 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
                 return
             }
             await stop()
-            let st = SCStream(filter: SCContentFilter(display: display, including: [app], exceptingWindows: []), configuration: cfg, delegate: self)
+            let f = SCContentFilter(display: display, including: [app], exceptingWindows: []), st = SCStream(filter: f, configuration: cfg, delegate: self)
             try st.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
-            lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = 0; buffer = nil; strip = [] }
+            lock.withLock { self.stream = st; self.pid = pid; self.crop = crop; self.solo = 0; lens = (f, display.frame.origin); buffer = nil; strip = [] }
             try await st.startCapture()
         } catch {
             Trace.shared.log("capture_error", ["e": "\(error.localizedDescription)"])
             // A newer request may already have put its own stream in place.
-            lock.withLock { if gen == generation { stream = nil } }
+            lock.withLock { if gen == generation { stream = nil; lens = nil } }
         }
     }
     private static func config(_ crop: CGRect, _ display: CGRect) -> SCStreamConfiguration {
@@ -177,10 +185,10 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
     func latest() -> (CVPixelBuffer, CGRect, Double)? { lock.withLock { buffer.map { ($0, bufferCrop, bufferAt) } } }
     var running: Bool { lock.withLock { stream != nil } }
     func stop() async {
-        let st = lock.withLock { () -> SCStream? in let s = stream; stream = nil; buffer = nil; strip = []; pid = 0; return s }
+        let st = lock.withLock { () -> SCStream? in let s = stream; stream = nil; lens = nil; buffer = nil; strip = []; pid = 0; return s }
         try? await st?.stopCapture()
     }
-    func stream(_ s: SCStream, didStopWithError error: Error) { lock.withLock { if s === stream { stream = nil; buffer = nil; strip = []; pid = 0 } } }
+    func stream(_ s: SCStream, didStopWithError error: Error) { lock.withLock { if s === stream { stream = nil; lens = nil; buffer = nil; strip = []; pid = 0 } } }
 
     func stream(_ s: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, let pb = sb.imageBuffer,
@@ -235,7 +243,7 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
                 let own = CGSize(width: CVPixelBufferGetWidth(b), height: CVPixelBufferGetHeight(b)), want = Self.outSize(c), odd = abs(own.height - want.height) > 2 || abs(own.width - want.width) > 2
                 var i = CIImage(cvPixelBuffer: b); if odd { i = i.transformed(by: CGAffineTransform(scaleX: want.width / own.width, y: want.height / own.height)) }
                 guard let j = Self.jpeg(i) else { continue }
-                return Shot(jpeg: j, crop: c, size: odd ? want : own, look: Reflex.small(b), at: t)
+                return Shot(jpeg: j, crop: c, size: odd ? want : own, look: Reflex.small(b), at: t, still: Still(b))
             }
             try? await Task.sleep(for: .milliseconds(25))
         }
@@ -269,24 +277,19 @@ final class LiveView: NSObject, SCStreamOutput, SCStreamDelegate {
         var n = [Int](repeating: 0, count: 43); for v in px { n[Int(v) / 6] += 1 }
         return Double(n.max() ?? 0) / Double(px.count)
     }
-    /// Part of a window at full sharpness. Works for the app's visible window; nil when it cannot be had.
-    func closeup(pid: pid_t, area r: CGRect) async -> Data? {
-        guard Self.allowed, r.width > 4, r.height > 4, let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else { return nil }
-        let id = lock.withLock { solo }, c = SCStreamConfiguration()
-        c.showsCursor = false
-        let f: SCContentFilter
-        if id != 0, let w = content.windows.first(where: { $0.windowID == id }) {
-            f = SCContentFilter(desktopIndependentWindow: w); c.sourceRect = CGRect(x: r.minX - w.frame.minX, y: r.minY - w.frame.minY, width: r.width, height: r.height)
-        } else if let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: r.midX, y: r.midY)) }), let app = content.applications.first(where: { $0.processID == pid }) {
-            f = SCContentFilter(display: d, including: [app], exceptingWindows: []); c.sourceRect = CGRect(x: r.minX - d.frame.minX, y: r.minY - d.frame.minY, width: r.width, height: r.height)
-        } else { return nil }
-        // Every pixel the screen has, then enlarged so that the model gets enough to look at.
-        let px = CGFloat(f.pointPixelScale)
+    /// Part of what the stream shows, with every pixel the screen has. Nil when it cannot be had.
+    func sharp(pid: pid_t, area r: CGRect) async -> CVPixelBuffer? {
+        guard Self.allowed, r.width > 4, r.height > 4, let l = lock.withLock({ self.pid == pid ? lens : nil }) else { return nil }
+        let c = SCStreamConfiguration(), px = CGFloat(l.f.pointPixelScale)
+        c.showsCursor = false; c.pixelFormat = kCVPixelFormatType_32BGRA; c.sourceRect = r.offsetBy(dx: -l.at.x, dy: -l.at.y)
         c.width = max(2, Int(r.width * px)); c.height = max(2, Int(r.height * px))
-        guard let img = try? await SCScreenshotManager.captureImage(contentFilter: f, configuration: c) else { return nil }
-        let k = min(5, max(1, 1100 / CGFloat(max(img.width, img.height))))
-        let big = CIImage(cgImage: img).applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k, kCIInputAspectRatioKey: 1])
-        return Self.jpeg(big)
+        return try? await SCScreenshotManager.captureSampleBuffer(contentFilter: l.f, configuration: c).imageBuffer
+    }
+    /// Part of a window, enlarged so that the model gets enough to look at.
+    func closeup(pid: pid_t, area r: CGRect) async -> Data? {
+        guard let pb = await sharp(pid: pid, area: r) else { return nil }
+        let k = min(5, max(1, 1100 / CGFloat(max(CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb)))))
+        return Self.jpeg(CIImage(cvPixelBuffer: pb).applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: k, kCIInputAspectRatioKey: 1]))
     }
     static func shrink(_ j: Data, to px: Double) -> Data {
         guard let i = CIImage(data: j) else { return j }

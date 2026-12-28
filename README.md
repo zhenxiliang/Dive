@@ -1,3 +1,5 @@
+> **记忆与识别修复开发快照：在本机识别图片中的文字，供任务回查。数字可能误读，敏感页面过滤仍在验证，请勿用于敏感资料。对应测试为 `tests/print.py`。**
+
 <div align="center">
 
 <img src="Icon/Dive-1024.png" width="168" alt="Dive 图标">

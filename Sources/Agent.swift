@@ -144,6 +144,8 @@ import Vision
     private var site = ""
     /// What the round under way began with, and what has been done since the last one was kept.
     private var sight: Seen?, deeds: [(String, String)] = []
+    /// The picture of this round, on its way to being read for later.
+    private var printing: Task<Print.Page?, Never>?
     /// The book is to take the place of all that was said before.
     private var anew = false
     // Long-running tasks
@@ -942,7 +944,7 @@ import Vision
             }
             note = ""; receipts = []; desktop = false; screen = nil
             before = seen; seenShot = seen.shot; ranNow = []; inRound = true; end0 = false
-            sight = seen
+            sight = seen; printing = look(at: seen)
 
             let (lines, feed) = AsyncStream<String>.makeStream()
             // Thinks first only when it has asked to: that costs seconds. Going in circles, it varies its answer instead.
@@ -1282,14 +1284,45 @@ import Vision
     }
     /// One round, kept: what was on the screen, what was done, and what came of it.
     private func keep() {
-        defer { sight = nil; deeds = [] }
+        defer { sight = nil; deeds = []; printing = nil }
         guard let s = sight, matter.id > 0 else { return }
         let app = NSRunningApplication(processIdentifier: s.snap.pid), id = app?.bundleIdentifier ?? s.snap.app
         matter.rounds += 1; matter.at = Date()
         var r = Matters.Round(n: matter.rounds, id: id, app: s.snap.app)
         if !guarded { r.title = s.snap.title.oneLine.clipped(120); r.page = s.page; r.screen = s.text; r.did = deeds.map(\.0) }
         if let l = matter.stays.last, l.id == id, l.title == r.title, l.page == r.page { matter.stays[matter.stays.count - 1].to = r.n } else if s.snap.pid != 0 { matter.stays.append(.init(id: id, app: r.app, title: r.title, page: r.page, from: r.n, to: r.n)); if matter.stays.count > 400 { matter.stays.removeFirst(200) } }
-        Matters.shared.add(r, guarded ? [] : deeds.map(\.1), to: matter)
+        Matters.shared.add(r, guarded ? [] : deeds.map(\.1), to: matter, picture: guarded ? nil : printing)
+    }
+    /// Has what stands in the picture read on this Mac, for looking up later. Nothing waits for it. Only the app's own window, under the rules that hold for its list.
+    private func look(at s: Seen) -> Task<Print.Page?, Never>? {
+        guard !guarded, matter.id > 0, s.snap.windowID != 0, let win = s.snap.window, s.area.width > 40 else { return nil }
+        let view = view, pid = s.snap.pid, id = matter.id, n = matter.rounds + 1, wid = s.snap.windowID
+        // It went on moving while the list was being made: what is there now has to pass as well.
+        let moved = view.lastChange > s.at
+        let t = Task.detached(priority: .userInitiated) { () -> Print.Page? in
+            guard let seen = s.still?.take(), LiveView.shareable(wid) else { return nil }
+            async let fine = !moved || { let l = AX.snapshot(pid: pid, preferred: win, crop: s.area); return !l.hasSecure && !Safety.isHumanCheck(l.lines) }()
+            let said = s.snap.said.map { (text: $0.text, at: CGRect(x: ($0.at.minX - s.area.minX) / s.area.width, y: ($0.at.minY - s.area.minY) / s.area.height, width: $0.at.width / s.area.width, height: $0.at.height / s.area.height)) }
+            let page = await Print.page(of: wid, seen: seen, list: s.snap.lines + [s.snap.title], said: said) {
+                guard let pb = await view.sharp(pid: pid, area: s.area) else { return nil }
+                // The page may have turned since. What has changed shows in the stream a frame or two later; on a busy Mac later still, so the sharp picture itself has to look like the one that was seen.
+                try? await Task.sleep(for: .milliseconds(60)); guard let now = view.frame()?.0 else { return nil }
+                let still = Print.same(now, seen), like = Print.alike(pb, seen); if !still || !like { Trace.shared.log("turned", ["stream": !still, "sharp": !like]) }; return still && like ? pb : nil
+            }
+            // What has to be hushed is hushed also when the later list did not pass.
+            let good = await fine; return good || page?.hush == true ? page : nil
+        }
+        Task { if await t.value?.hush == true { hush(id, n) } }
+        return t
+    }
+    /// The picture showed a password field or a human check that no list gave away: what was put down in front of it is treated like the rest of such a screen.
+    private func hush(_ id: Int, _ n: Int) {
+        func clean(_ m: inout Matter) {
+            for i in m.notes.indices where m.notes[i].round == n { m.notes[i].mum = true }
+            for i in m.stays.indices where m.stays[i].from == n { m.stays[i].title = ""; m.stays[i].page = "" }
+            if m.rounds == n, !m.came.isEmpty { m.mum = true }
+        }
+        if matter.id == id { if sight != nil, matter.rounds + 1 == n { guarded = true }; clean(&matter); Matters.shared.save(matter) } else if var m = Matters.shared.books[id] { clean(&m); Matters.shared.save(m) }
     }
     /// The plan and the notes, each with what stood on the screen when it was written down.
     private func record(_ m: Matter) -> String {
@@ -1308,7 +1341,9 @@ import Vision
 
     // MARK: observation
 
-    struct Seen { var closeup: Data?; var snap = Snapshot(); var shot: Shot?; var crop: CGRect = .zero; var text = "", windows = "", page = ""; var ms = 0.0; var at = 0.0 }
+    /// `area`: what of the screen belongs to the app, also when the picture shows more.
+    /// `still`: the frame the model's picture of it was made from; when it gets none, the one that was there with the list.
+    struct Seen { var closeup: Data?; var snap = Snapshot(); var shot: Shot?; var still: Still?; var crop: CGRect = .zero, area: CGRect = .zero; var text = "", windows = "", page = ""; var ms = 0.0; var at = 0.0 }
 
     func observe(image: Bool, desktop: Bool, screen: Int? = nil, lean: Bool = false) async -> Seen {
         let t0 = nowMs()
@@ -1356,6 +1391,8 @@ import Vision
                 return (clean, shot, crop)
             }.value
         }
+        out.area = out.crop; out.still = out.shot?.still
+        if out.still == nil, let (b, c) = view.frame(), abs(c.width - out.area.width) < 2, out.snap.windowID != 0 { out.still = Still(b) }
         if desktop {
             let all = LiveView.displays(), pick = screen.flatMap { (1...all.count).contains($0) ? all[$0 - 1] : nil } ?? out.crop
             out.shot = await LiveView.desktop(containing: CGPoint(x: pick.midX, y: pick.midY))
@@ -1377,7 +1414,7 @@ import Vision
             #endif
         }
         // As the person sees it, with what has been drawn on top.
-        if mission == nil, let ink = ui?.ink, !ink.empty, let j = out.shot, let d = ink.over(j.jpeg, crop: out.crop) { out.shot = Shot(jpeg: d, crop: j.crop, size: j.size, look: j.look, at: j.at) }
+        if mission == nil, let ink = ui?.ink, !ink.empty, let j = out.shot, let d = ink.over(j.jpeg, crop: out.crop) { out.shot = Shot(jpeg: d, crop: j.crop, size: j.size, look: j.look, at: j.at, still: j.still) }
         let drawing = mission == nil && out.closeup == nil && (stepNow <= 1 || ui?.ink.recent == true) ? ui?.ink.paper() : nil
         // Secure fields on screen: keep the picture on this Mac.
         let veiled = out.snap.hasSecure

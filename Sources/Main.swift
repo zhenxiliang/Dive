@@ -668,6 +668,13 @@ import SwiftUI
             if let f = o["show"] as? String { Ledger.shared.recall(URL(fileURLWithPath: f)) }
             let g = b.digest(Ledger.Span(rawValue: o["span"] as? String ?? "") ?? .month), row = { (s: Ledger.Sum) -> [String: Any] in ["n": s.n, "fresh": s.fresh, "cached": s.cached, "out": s.out, "yuan": s.yuan, "blind": s.blind] }
             return ["all": row(g.all), "rest": row(g.rest), "deeds": g.deeds.map { d in row(d.sum).merging(["id": d.id, "end": d.end.rawValue, "ms": d.spent, "len": d.name.count].merging(o["names"] != nil && o["log"] == nil ? ["name": d.name] : [:]) { a, _ in a }) { a, _ in a } }, "bars": g.bars.map { [$0.name, $0.sum.n] as [Any] }, "models": g.models.map { [$0.name, $0.sum.n] as [Any] }]
+        case "print" where Prefs.headless:
+            // What would be kept of a picture: read as in the work itself, and as it stands on disk after `typed` was typed.
+            guard let f = o["file"] as? String, let i = CIImage(contentsOf: URL(fileURLWithPath: f)) else { return ["error": "file"] }
+            var pb: CVPixelBuffer?; CVPixelBufferCreate(nil, Int(i.extent.width), Int(i.extent.height), kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+            guard let pb else { return ["error": "file"] }; CIContext().render(i, to: pb)
+            let t = nowMs(); guard let p = await Print.page(of: CGWindowID(o["id"] as? Int ?? 0), seen: pb, list: o["list"] as? [String] ?? [], sharp: { nil }) else { return ["error": "busy"] }
+            return ["ms": Int(nowMs() - t), "hush": p.hush, "why": Print.why, "rows": Print.lines(p.rows, p.width), "disk": Print.lines(Print.veil(p.rows, o["typed"] as? [String] ?? []), p.width)]
         case "tasks" where Prefs.headless: if o["clear"] != nil { Matters.shared.clear() }; return ["books": Matters.shared.books.count, "matter": agent.matter.id, "rounds": agent.matter.rounds, "text": agent.matter.book()]
         case "stakes" where Prefs.headless:
             // What a yes to deleting would touch right now. Only looks.
